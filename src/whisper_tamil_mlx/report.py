@@ -1,0 +1,197 @@
+"""Build results/summary.json and results/report.md from the runs in results/clips/."""
+
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+
+from whisper_tamil_mlx.cli import GATE_POINTS, PARITY_RUN, RUNS
+from whisper_tamil_mlx.data import DURATION_BUCKETS, load_meta
+from whisper_tamil_mlx.score import (
+    HANG_SECONDS,
+    LOOP_REPEATS,
+    load_run,
+    paired_bootstrap,
+    score_clips,
+    summarize,
+)
+
+
+def run_meta(path: Path) -> dict:
+    meta_path = path.with_suffix(".meta.json")
+    if not meta_path.exists():
+        return {}
+    meta = json.loads(meta_path.read_text())
+    sessions = meta.get("sessions", [])
+    out = {"model_path": meta.get("model_path"), "weights_sha256": meta.get("weights_sha256"),
+           "machine": meta.get("machine")}
+    if sessions:
+        out["mlx_peak_gb"] = max(s["mlx_peak_gb"] for s in sessions)
+        out["process_max_rss_gb"] = max(s["process_max_rss_gb"] for s in sessions)
+        out["sessions"] = len(sessions)
+    if meta.get("model_path"):
+        weights = Path(meta["model_path"]) / "weights.safetensors"
+        if weights.exists():
+            out["weights_gb"] = round(weights.stat().st_size / 1e9, 3)
+    return out
+
+
+def build(clips_dir: Path, out_dir: Path, require_full: bool = True) -> dict:
+    meta = load_meta()
+    all_ids = [m["id"] for m in meta]
+    summary: dict = {"clips_in_split": len(meta), "loop_repeats": LOOP_REPEATS,
+                     "hang_seconds": HANG_SECONDS, "runs": {}, "skipped": {}}
+    rows_by_run: dict[str, list[dict]] = {}
+    for name, (desc, _, decode) in RUNS.items():
+        path = clips_dir / f"{name}.jsonl"
+        if not path.exists():
+            summary["skipped"][name] = "not run"
+            continue
+        run = load_run(path)
+        missing = [i for i in all_ids if i not in run]
+        if missing and require_full:
+            summary["skipped"][name] = f"incomplete: {len(run)}/{len(all_ids)} clips"
+            continue
+        ids = [i for i in all_ids if i in run]
+        rows = score_clips(run, meta, ids)
+        rows_by_run[name] = rows
+        s = summarize(rows)
+        s.update(description=desc, decode=decode, **run_meta(path))
+        if name == "fp16-stable":
+            s["raw_without_cleanup"] = {
+                k: summarize(score_clips(run, meta, ids, field="text_raw"))[k]
+                for k in ("wer", "cer", "wer_verbatim")
+            }
+        summary["runs"][name] = s
+
+    base = rows_by_run.get("fp16-stable")
+    summary["gate"] = {}
+    for name in ("8bit-stable", "4bit-stable"):
+        if base is None or name not in rows_by_run:
+            continue
+        b, q = summary["runs"]["fp16-stable"], summary["runs"][name]
+        boot = paired_bootstrap(base, rows_by_run[name])
+        passed = (boot["diff_points"] <= GATE_POINTS and q["loops"] <= b["loops"]
+                  and q["hangs"] <= b["hangs"])
+        summary["gate"][name] = {**boot, "loops": [b["loops"], q["loops"]],
+                                 "hangs": [b["hangs"], q["hangs"]], "pass": passed}
+    for name in ("turbo-stable", "fp16-default"):
+        if base is not None and name in rows_by_run:
+            summary["runs"][name]["vs_fp16_stable"] = paired_bootstrap(base, rows_by_run[name])
+
+    parity_path = clips_dir / f"{PARITY_RUN}.jsonl"
+    if parity_path.exists() and (clips_dir / "fp16-stable.jsonl").exists():
+        pt = load_run(parity_path)
+        mx_run = load_run(clips_dir / "fp16-stable.jsonl")
+        ids = [i for i in all_ids if i in pt and i in mx_run]
+        pt_rows = score_clips(pt, meta, ids)
+        mx_rows = score_clips(mx_run, meta, ids)
+        pt_raw = score_clips(pt, meta, ids, field="text_raw")
+        mx_raw = score_clips(mx_run, meta, ids, field="text_raw")
+        summary["parity"] = {
+            "clips": len(ids),
+            "pytorch_fp32": {k: summarize(pt_rows)[k] for k in ("wer", "cer", "loops")},
+            "mlx_fp16": {k: summarize(mx_rows)[k] for k in ("wer", "cer", "loops")},
+            "pytorch_fp32_raw_wer": summarize(pt_raw)["wer"],
+            "mlx_fp16_raw_wer": summarize(mx_raw)["wer"],
+            "identical_outputs": sum(x["hyp"] == y["hyp"] for x, y in zip(pt_rows, mx_rows,
+                                                                          strict=True)),
+            "mlx_minus_pytorch": paired_bootstrap(pt_rows, mx_rows),
+            "meta": json.loads(parity_path.with_suffix(".meta.json").read_text())
+            if parity_path.with_suffix(".meta.json").exists() else {},
+        }
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False))
+    (out_dir / "report.md").write_text(render(summary))
+    print(f"wrote {out_dir / 'summary.json'} and {out_dir / 'report.md'}")
+    return summary
+
+
+def _f(x, nd: int = 2) -> str:
+    if x is None or (isinstance(x, float) and math.isnan(x)):
+        return "—"
+    return f"{x:.{nd}f}" if isinstance(x, float) else str(x)
+
+
+def render(s: dict) -> str:
+    runs = s["runs"]
+    L = ["# IndicVoices Tamil (validation) results", "",
+         f"Clips in split: {s['clips_in_split']}. WER/CER in %, against the `normalized` "
+         "reference unless marked verbatim. Outputs scored after the loop cleanup unless "
+         f"marked raw. Loop: a 1–4 word phrase repeated ≥{s['loop_repeats']} times back to "
+         f"back, or a window that hit the token cap. Hang: one clip >{s['hang_seconds']:.0f} s.",
+         "", "| run | WER | CER | WER verbatim | RTF | median s/clip | p95 s | max s | loops "
+         "| hangs | MLX peak GB | weights GB |", "|---" * 12 + "|"]
+    for name, r in runs.items():
+        L.append(f"| {name} | {_f(r['wer'])} | {_f(r['cer'])} | {_f(r['wer_verbatim'])} | "
+                 f"{_f(r['rtf'], 3)} | {_f(r['seconds_median'], 2)} | {_f(r['seconds_p95'], 2)} "
+                 f"| {_f(r['seconds_max'], 1)} | {r['loops']} | {r['hangs']} | "
+                 f"{_f(r.get('mlx_peak_gb'))} | {_f(r.get('weights_gb'))} |")
+    if s["skipped"]:
+        L += ["", "Not scored: " + ", ".join(f"{k} ({v})" for k, v in s["skipped"].items())]
+    if "fp16-stable" in runs and "raw_without_cleanup" in runs["fp16-stable"]:
+        raw = runs["fp16-stable"]["raw_without_cleanup"]
+        L += ["", f"fp16-stable without the cleanup (raw): WER {_f(raw['wer'])}, "
+              f"CER {_f(raw['cer'])}, WER verbatim {_f(raw['wer_verbatim'])}."]
+
+    for title, key, names in (("By scenario (WER / CER)", "by_scenario", None),
+                              ("By clip duration (WER / CER)", "by_duration",
+                               [n for _, _, n in DURATION_BUCKETS])):
+        if not runs:
+            break
+        first = next(iter(runs.values()))
+        cols = names or list(first[key])
+        L += ["", f"## {title}", "",
+              "| run | " + " | ".join(f"{c} ({first[key][c]['clips']} clips, "
+                                      f"{first[key][c]['words']} words)" for c in cols) + " |",
+              "|---|" + "---|" * len(cols)]
+        for name, r in runs.items():
+            L.append(f"| {name} | " + " | ".join(
+                f"{_f(r[key][c]['wer'])} / {_f(r[key][c]['cer'])}" for c in cols) + " |")
+
+    L += ["", "## Output checks", "",
+          "| run | sub / del / ins | fallback clips | empty outputs | with digits | with Latin "
+          "| other script | loops (repeat / cap) |", "|---|---|---|---|---|---|---|---|"]
+    for name, r in runs.items():
+        L.append(f"| {name} | {' / '.join(map(str, r['sub_del_ins']))} | {r['fallback_clips']} "
+                 f"| {r['empty_outputs']} | {r['outputs_with_digits']} | "
+                 f"{r['outputs_with_latin']} | {r['outputs_with_other_script']} | "
+                 f"{r['loops_repeat']} / {r['loops_cap']} |")
+
+    if s["gate"]:
+        L += ["", f"## Gate (WER at most +{GATE_POINTS} points vs fp16-stable, no more loops "
+              "or hangs)", "", "| variant | WER diff (points) | 95% CI | loops fp16→q | "
+              "hangs fp16→q | pass |", "|---|---|---|---|---|---|"]
+        for name, g in s["gate"].items():
+            L.append(f"| {name} | {g['diff_points']:+.2f} | [{g['ci95'][0]:+.2f}, "
+                     f"{g['ci95'][1]:+.2f}] | {g['loops'][0]}→{g['loops'][1]} | "
+                     f"{g['hangs'][0]}→{g['hangs'][1]} | {'yes' if g['pass'] else 'no'} |")
+    vs = {n: r["vs_fp16_stable"] for n, r in runs.items() if "vs_fp16_stable" in r}
+    if vs:
+        L += ["", "## Against fp16-stable (paired bootstrap over clips)", ""]
+        L += [f"- {n}: {v['diff_points']:+.2f} WER points, 95% CI [{v['ci95'][0]:+.2f}, "
+              f"{v['ci95'][1]:+.2f}]" for n, v in vs.items()]
+
+    if "parity" in s:
+        p = s["parity"]
+        L += ["", f"## PyTorch original vs MLX fp16 ({p['clips']} clips, stratified sample)", "",
+              "| | WER | CER | loops | raw WER |", "|---|---|---|---|---|",
+              f"| PyTorch fp32 (transformers) | {_f(p['pytorch_fp32']['wer'])} | "
+              f"{_f(p['pytorch_fp32']['cer'])} | {p['pytorch_fp32']['loops']} | "
+              f"{_f(p['pytorch_fp32_raw_wer'])} |",
+              f"| MLX fp16 (this conversion) | {_f(p['mlx_fp16']['wer'])} | "
+              f"{_f(p['mlx_fp16']['cer'])} | {p['mlx_fp16']['loops']} | "
+              f"{_f(p['mlx_fp16_raw_wer'])} |", "",
+              f"Identical normalised outputs: {p['identical_outputs']} of {p['clips']}. "
+              f"MLX − PyTorch: {p['mlx_minus_pytorch']['diff_points']:+.2f} WER points, 95% CI "
+              f"[{p['mlx_minus_pytorch']['ci95'][0]:+.2f}, "
+              f"{p['mlx_minus_pytorch']['ci95'][1]:+.2f}]."]
+
+    empty = {n: r["empty_ref_outputs"] for n, r in runs.items() if r["empty_ref_outputs"]}
+    if empty:
+        L += ["", "## Clips with an empty reference (not scored): what each run wrote", ""]
+        for n, outs in empty.items():
+            L.append(f"- {n}: " + "; ".join(f"`{k}` → “{v}”" for k, v in outs.items()))
+    return "\n".join(L) + "\n"

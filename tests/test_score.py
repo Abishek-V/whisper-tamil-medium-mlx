@@ -1,0 +1,110 @@
+from whisper_tamil_mlx.data import bucket, stratified_sample
+from whisper_tamil_mlx.decoding import (
+    clean_transcript,
+    collapse_repeats,
+    decode_options,
+    longest_repeat,
+    sample_len,
+)
+from whisper_tamil_mlx.score import (
+    edits,
+    normalize,
+    other_script,
+    paired_bootstrap,
+    rate,
+    score_clips,
+    summarize,
+)
+
+
+def test_normalize_strips_punctuation_tags_and_zero_width():
+    assert normalize("வணக்கம், உலகம்!") == "வணக்கம் உலகம்"
+    assert normalize("ஒன்று <unintelligible> இரண்டு", strip_tags=True) == "ஒன்று இரண்டு"
+    assert normalize("ஒன்று <unintelligible>") == "ஒன்று unintelligible"  # outputs keep tags
+    assert normalize("க\u200dா School.") == "கா school"
+    assert normalize("  ") == ""
+
+
+def test_normalize_is_nfc():
+    decomposed = "\u0b95\u0bc6\u0bbe"  # க + ெ + ா  -> கொ
+    assert normalize(decomposed) == "\u0b95\u0bca"
+
+
+def test_edits_counts_words_and_chars():
+    e = edits("அ ஆ இ", "அ இ ஈ")
+    assert e["ref_words"] == 3
+    assert e["word_errors"] == 2  # one deletion + one insertion, or two substitutions
+    assert e["ref_chars"] == 5  # code points, spaces included
+    empty = edits("அ ஆ", "")
+    assert empty["word_errors"] == 2 and empty["del"] == 2
+
+
+def test_rate_is_corpus_level():
+    rows = [{"word_errors": 1, "ref_words": 1}, {"word_errors": 0, "ref_words": 9}]
+    assert rate(rows) == 0.1  # not the mean of per-clip rates (0.5)
+
+
+def test_repeats_and_cleanup():
+    looped = "நான் வந்தேன் சரி சரி சரி சரி சரி ச"
+    assert longest_repeat(looped) == 5
+    assert collapse_repeats(looped) == "நான் வந்தேன் சரி சரி"
+    assert longest_repeat("ஒரு இரண்டு ஒரு இரண்டு ஒரு இரண்டு ஒரு இரண்டு") == 4
+    assert longest_repeat("") == 0
+    assert clean_transcript("офிச்ல போனேன்") == "போனேன்"
+    assert other_script("офிச்ல") and not other_script("office போனேன்")
+
+
+def test_decode_options():
+    assert sample_len(4.0) == 124 and sample_len(30.0) == 224 and sample_len(100) == 224
+    assert decode_options("default", 5.0) == {}
+    assert decode_options("stable", 2.0) == {
+        "temperature": 0.0, "condition_on_previous_text": False, "sample_len": 74}
+
+
+def test_buckets():
+    assert bucket(0.5) == "<2 s" and bucket(2.0) == "2–5 s" and bucket(29.99) == "20–30 s"
+
+
+def _meta(i, ref, scenario="Read", duration=3.0):
+    return {"id": f"c{i}", "normalized": ref, "verbatim": ref, "scenario": scenario,
+            "duration": duration}
+
+
+def _rec(i, text, seconds=0.5, decodes=None):
+    return {"id": f"c{i}", "text": text, "text_raw": text, "seconds": seconds,
+            "decodes": decodes or [{"t": 0.0, "n": 5, "cap": 99, "hit_cap": False}]}
+
+
+def test_score_and_summary():
+    meta = [_meta(0, "அ ஆ இ"), _meta(1, "<unintelligible>"), _meta(2, "ஈ உ", "Extempore", 12)]
+    run = {
+        "c0": _rec(0, "அ ஆ இ"),
+        "c1": _rec(1, "ம்"),
+        "c2": _rec(2, "ஈ ஈ ஈ ஈ", seconds=11.0,
+                   decodes=[{"t": 0.0, "n": 99, "cap": 99, "hit_cap": True}]),
+    }
+    rows = score_clips(run, meta)
+    s = summarize(rows)
+    assert s["scored_clips"] == 2 and s["clips"] == 3
+    assert s["empty_ref_outputs"] == {"c1": "ம்"}
+    assert s["ref_words"] == 5
+    assert s["wer"] == 60.0  # c2: 1 hit + 1 substitution + 2 insertions = 3 of 5 words
+    assert s["loops"] == 1 and s["loops_cap"] == 1 and s["loops_repeat"] == 1
+    assert s["hangs"] == 1
+    assert s["by_scenario"]["Read"]["wer"] == 0.0
+
+
+def test_paired_bootstrap_identical_runs():
+    meta = [_meta(i, "அ ஆ இ") for i in range(20)]
+    run = {f"c{i}": _rec(i, "அ ஆ") for i in range(20)}
+    rows = score_clips(run, meta)
+    b = paired_bootstrap(rows, rows, n=200)
+    assert b["diff_points"] == 0 and b["ci95"] == [0, 0]
+
+
+def test_stratified_sample_is_proportional_and_fixed():
+    meta = ([_meta(i, "அ", "Read", 1.0) for i in range(30)]
+            + [_meta(100 + i, "அ", "Conversation", 7.0) for i in range(70)])
+    a = stratified_sample(meta, 10, seed=0)
+    assert len(a) == 10 and a == stratified_sample(meta, 10, seed=0)
+    assert sum(x.startswith("c1") and len(x) == 4 for x in a) == 7
