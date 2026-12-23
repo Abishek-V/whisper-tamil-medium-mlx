@@ -1,8 +1,9 @@
 """Transcribe IndicVoices Tamil clips with an mlx-whisper model and write one JSON line per clip.
 
 Runs are resumable: clips already in the output file are skipped, so an interrupted run picks
-up where it stopped. Each run also writes `<out>.meta.json` with the model, settings, software
-versions, timings and peak memory of every session that added to it.
+up where it stopped. A resume is refused if the model weights or settings differ from the
+ones the file was started with. Each run also writes `<out>.meta.json` with the model,
+settings, software versions, thermal state, timings and peak memory of every session.
 
 Timing per clip covers the whole mlx_whisper.transcribe() call (log-mel, encoder, decoding,
 fallbacks), not reading or decoding the FLAC. The model is loaded and warmed up first.
@@ -21,13 +22,15 @@ from datetime import UTC, datetime
 from importlib import metadata
 from pathlib import Path
 
-import numpy as np
-
-from whisper_tamil_mlx.data import SAMPLE_RATE, iter_clips
-from whisper_tamil_mlx.decoding import MAX_SAMPLE_LEN, clean_transcript, decode_options
+from whisper_tamil_mlx.data import SAMPLE_RATE, iter_clips, load_meta
+from whisper_tamil_mlx.decoding import (
+    MLX_DEFAULT_SAMPLE_LEN,
+    clean_transcript,
+    decode_options,
+    pad_audio,
+)
 
 LANGUAGE = "ta"
-WARMUP_SECONDS = 1.0
 
 
 def sha256(path: Path) -> str:
@@ -48,21 +51,27 @@ def resolve(model: str) -> Path:
     return Path(snapshot_download(model))
 
 
-def machine() -> dict:
-    def sysctl(key: str) -> str:
-        try:
-            return subprocess.run(["sysctl", "-n", key], capture_output=True, text=True,
-                                  check=True).stdout.strip()
-        except Exception:
-            return ""
+def _run(cmd: list[str]) -> str:
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, check=True).stdout.strip()
+    except Exception:
+        return ""
 
+
+def machine() -> dict:
     return {
-        "chip": sysctl("machdep.cpu.brand_string"),
-        "memory_gb": round(int(sysctl("hw.memsize") or 0) / 2**30),
+        "chip": _run(["sysctl", "-n", "machdep.cpu.brand_string"]),
+        "memory_gb": round(int(_run(["sysctl", "-n", "hw.memsize"]) or 0) / 2**30),
         "macos": platform.mac_ver()[0],
         "python": platform.python_version(),
         **{pkg: metadata.version(pkg) for pkg in ("mlx", "mlx-whisper", "numpy")},
     }
+
+
+def thermal() -> str:
+    """macOS's thermal/performance warnings (empty or 'No ... recorded' when none)."""
+    return " | ".join(line.strip() for line in _run(["pmset", "-g", "therm"]).splitlines()
+                      if line.strip())
 
 
 def peak_memory() -> dict:
@@ -83,16 +92,22 @@ class DecodeLog:
         from mlx_whisper.decoding import decode
 
         self.calls: list[dict] = []
+        n_ctx = model.dims.n_text_ctx
 
         def logged(mel, options):
             result = decode(model, mel, options)
+            # Most tokens this decode could sample: sample_len, or fewer if the prompt leaves
+            # less room in the context (mlx-whisper stops once the sequence exceeds n_ctx).
+            initial = 3 + (1 if options.without_timestamps else 0)
+            if options.prompt:
+                initial += 1 + min(len(options.prompt), n_ctx // 2 - 1)
+            cap = min(options.sample_len or MLX_DEFAULT_SAMPLE_LEN, n_ctx + 1 - initial)
             for r in result if isinstance(result, list) else [result]:
-                cap = options.sample_len or MAX_SAMPLE_LEN
                 self.calls.append({
                     "t": options.temperature,
                     "n": len(r.tokens),
                     "cap": cap,
-                    "hit_cap": len(r.tokens) >= cap,
+                    "hit_cap": len(r.tokens) >= cap,  # stopped by the cap, not by EOT
                     "logp": round(r.avg_logprob, 4),
                     "cr": round(r.compression_ratio, 3),
                     "nsp": round(r.no_speech_prob, 4),
@@ -106,83 +121,102 @@ class DecodeLog:
         return calls
 
 
+def settings(path: Path, decode: str, pad: bool) -> dict:
+    """What must match for a resume to be allowed."""
+    return {
+        "weights_sha256": sha256(path / "weights.safetensors"),
+        "config": json.loads((path / "config.json").read_text()),
+        "decode": decode,
+        "decode_options_10s": decode_options(decode, 10.0),
+        "decode_options_30s": decode_options(decode, 30.0),
+        "pad_to_30s": pad,
+        "language": LANGUAGE,
+        "mlx-whisper": metadata.version("mlx-whisper"),
+    }
+
+
 def run(model: str, decode: str, out: Path, ids: list[str] | None = None,
-        limit: int | None = None) -> None:
+        limit: int | None = None, pad: bool = False) -> None:
     import mlx.core as mx
     import mlx_whisper
     from mlx_whisper.transcribe import ModelHolder
 
     path = resolve(model)
     out.parent.mkdir(parents=True, exist_ok=True)
-    done = set()
+    meta_path = out.with_suffix(".meta.json")
+    wanted = settings(path, decode, pad)
+    done: set[str] = set()
     if out.exists():
         with open(out) as f:
             done = {json.loads(line)["id"] for line in f if line.strip()}
-
-    started = datetime.now(UTC).isoformat(timespec="seconds")
-    t_load = time.perf_counter()
-    whisper = ModelHolder.get_model(str(path), mx.float16)
-    log = DecodeLog(whisper)
-    noise = np.random.default_rng(0).normal(0, 1e-3, int(WARMUP_SECONDS * SAMPLE_RATE))
-    mlx_whisper.transcribe(noise.astype(np.float32), path_or_hf_repo=str(path),
-                           language=LANGUAGE, verbose=None, **decode_options(decode, 1.0))
-    log.take()
-    load_seconds = time.perf_counter() - t_load
-
-    n_new, audio_seconds, busy_seconds = 0, 0.0, 0.0
-    with open(out, "a") as f:
-        for clip in iter_clips(ids):
-            if clip["id"] in done:
-                continue
-            if limit is not None and n_new >= limit:
-                break
-            seconds = len(clip["audio"]) / SAMPLE_RATE
-            options = decode_options(decode, seconds)
-            t0 = time.perf_counter()
-            result = mlx_whisper.transcribe(clip["audio"], path_or_hf_repo=str(path),
-                                            language=LANGUAGE, verbose=None, **options)
-            elapsed = time.perf_counter() - t0
-            raw = result["text"].strip()
-            calls = log.take()
-            record = {
-                "id": clip["id"],
-                "duration": round(seconds, 3),
-                "seconds": round(elapsed, 4),
-                "text_raw": raw,
-                "text": clean_transcript(raw),
-                # Each 30 s window's decodes start at temperature 0 (then fallbacks, if any).
-                "n_windows": sum(1 for c in calls if c["t"] == 0.0),
-                "decodes": calls,
-            }
-            f.write(json.dumps(record, ensure_ascii=False) + "\n")
-            f.flush()
-            n_new += 1
-            audio_seconds += seconds
-            busy_seconds += elapsed
-            if n_new % 100 == 0:
-                print(f"{n_new} clips, RTF {busy_seconds / audio_seconds:.3f}", flush=True)
-
-    meta_path = out.with_suffix(".meta.json")
+    if done:
+        old = json.loads(meta_path.read_text()).get("settings") if meta_path.exists() else None
+        if old != wanted:
+            raise SystemExit(f"{out} was started with other settings or weights; refusing to "
+                             f"resume. Move it away to start over.\nold: {old}\nnew: {wanted}")
     meta = json.loads(meta_path.read_text()) if meta_path.exists() else {"sessions": []}
-    meta.update({
-        "model": model,
-        "model_path": str(path),
-        "weights_sha256": sha256(path / "weights.safetensors"),
-        "config": json.loads((path / "config.json").read_text()),
-        "decode": decode,
-        "decode_options_example_10s": decode_options(decode, 10.0),
-        "language": LANGUAGE,
-        "machine": machine(),
-        "argv": sys.argv,
-    })
-    meta["sessions"].append({
-        "started": started,
-        "finished": datetime.now(UTC).isoformat(timespec="seconds"),
-        "load_and_warmup_seconds": round(load_seconds, 2),
-        "clips": n_new,
-        "audio_seconds": round(audio_seconds, 2),
-        "transcribe_seconds": round(busy_seconds, 2),
-        **peak_memory(),
-    })
+    meta.update({"model": model, "model_path": str(path), "settings": wanted,
+                 "machine": machine()})
     meta_path.write_text(json.dumps(meta, indent=2, ensure_ascii=False))
-    print(f"wrote {n_new} clips to {out}", flush=True)
+
+    todo = [i for i in (ids or [m["id"] for m in load_meta()]) if i not in done]
+    if limit is not None:
+        todo = todo[:limit]
+    session = {"started": datetime.now(UTC).isoformat(timespec="seconds"),
+               "thermal_start": thermal(), "clips": 0, "audio_seconds": 0.0,
+               "transcribe_seconds": 0.0}
+
+    def transcribe(audio, seconds: float, **override):
+        options = decode_options(decode, seconds) | override
+        return mlx_whisper.transcribe(pad_audio(audio) if pad else audio,
+                                      path_or_hf_repo=str(path), language=LANGUAGE,
+                                      verbose=None, **options)
+
+    try:
+        t_load = time.perf_counter()
+        whisper = ModelHolder.get_model(str(path), mx.float16)
+        log = DecodeLog(whisper)
+        # Warm up on a real clip (compiles the Metal kernels for the encoder and a full-length
+        # decode), plus one sampled decode so the default preset's fallback sampler is
+        # compiled too. The warm-up clip is transcribed again, timed, in its turn.
+        warm = next(iter_clips([todo[0]] if todo else None))
+        transcribe(warm["audio"], warm["duration"])
+        transcribe(warm["audio"], warm["duration"], temperature=0.5)
+        log.take()
+        session["load_and_warmup_seconds"] = round(time.perf_counter() - t_load, 2)
+
+        with open(out, "a") as f:
+            for clip in iter_clips(todo):
+                seconds = len(clip["audio"]) / SAMPLE_RATE
+                t0 = time.perf_counter()
+                result = transcribe(clip["audio"], seconds)
+                elapsed = time.perf_counter() - t0
+                raw = result["text"].strip()
+                calls = log.take()
+                record = {
+                    "id": clip["id"],
+                    "duration": round(seconds, 3),
+                    "seconds": round(elapsed, 4),
+                    "text_raw": raw,
+                    "text": clean_transcript(raw),
+                    # Each 30 s window's decodes start at temperature 0 (then fallbacks).
+                    "n_windows": sum(1 for c in calls if c["t"] == 0.0),
+                    "decodes": calls,
+                }
+                f.write(json.dumps(record, ensure_ascii=False) + "\n")
+                f.flush()
+                session["clips"] += 1
+                session["audio_seconds"] += seconds
+                session["transcribe_seconds"] += elapsed
+                if session["clips"] % 100 == 0:
+                    rtf = session["transcribe_seconds"] / session["audio_seconds"]
+                    print(f"{session['clips']} clips, RTF {rtf:.3f}", flush=True)
+    finally:
+        session.update(finished=datetime.now(UTC).isoformat(timespec="seconds"),
+                       thermal_end=thermal(), argv=sys.argv,
+                       audio_seconds=round(session["audio_seconds"], 2),
+                       transcribe_seconds=round(session["transcribe_seconds"], 2),
+                       **peak_memory())
+        meta["sessions"].append(session)
+        meta_path.write_text(json.dumps(meta, indent=2, ensure_ascii=False))
+    print(f"wrote {session['clips']} clips to {out}", flush=True)

@@ -155,6 +155,8 @@ def compare(a: Path, b: Path) -> dict:
 
     wa, wb = mx.load(str(a / "weights.safetensors")), mx.load(str(b / "weights.safetensors"))
     shared = sorted(set(wa) & set(wb))
+    if not shared:
+        raise RuntimeError("the two folders share no parameters")
     diff = max(mx.max(mx.abs(wa[k].astype(mx.float32) - wb[k].astype(mx.float32))).item()
                for k in shared)
     return {"shared": len(shared), "max_abs_diff": diff, "only_in_a": sorted(set(wa) - set(wb)),

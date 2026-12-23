@@ -22,6 +22,7 @@ def test_normalize_strips_punctuation_tags_and_zero_width():
     assert normalize("ஒன்று <unintelligible> இரண்டு", strip_tags=True) == "ஒன்று இரண்டு"
     assert normalize("ஒன்று <unintelligible>") == "ஒன்று unintelligible"  # outputs keep tags
     assert normalize("க\u200dா School.") == "கா school"
+    assert normalize("\u0b95\u0bc6\u200d\u0bbe") == "\u0b95\u0bca"  # NFC after ZWJ removal
     assert normalize("  ") == ""
 
 
@@ -55,7 +56,8 @@ def test_repeats_and_cleanup():
 
 
 def test_decode_options():
-    assert sample_len(4.0) == 124 and sample_len(30.0) == 224 and sample_len(100) == 224
+    assert sample_len(4.0) == 124 and sample_len(16.0) == 424
+    assert sample_len(17.0) == 445 and sample_len(30.0) == 445 and sample_len(100) == 445
     assert decode_options("default", 5.0) == {}
     assert decode_options("stable", 2.0) == {
         "temperature": 0.0, "condition_on_previous_text": False, "sample_len": 74}
@@ -108,3 +110,23 @@ def test_stratified_sample_is_proportional_and_fixed():
     a = stratified_sample(meta, 10, seed=0)
     assert len(a) == 10 and a == stratified_sample(meta, 10, seed=0)
     assert sum(x.startswith("c1") and len(x) == 4 for x in a) == 7
+
+
+def test_paired_bootstrap_resamples_speakers():
+    meta = [dict(_meta(i, "அ ஆ இ ஈ"), speaker_id=f"s{i % 3}") for i in range(12)]
+    good = {f"c{i}": _rec(i, "அ ஆ இ ஈ") for i in range(12)}
+    bad = {f"c{i}": _rec(i, "அ ஆ இ" if i % 3 == 0 else "அ ஆ இ ஈ") for i in range(12)}
+    a, b = score_clips(good, meta), score_clips(bad, meta)
+    r = paired_bootstrap(a, b, n=500)
+    assert r["speakers"] == 3
+    assert r["diff_points_exact"] == 100 * 4 / 48  # 4 deletions over 48 words
+    lo, hi = r["ci95"]
+    assert 0 <= lo <= r["diff_points"] <= hi
+
+
+def test_repeat_in_reference_is_not_a_loop():
+    meta = [_meta(0, "ஆமா ஆமா ஆமா ஆமா சரி"), _meta(1, "சரி")]
+    run = {"c0": _rec(0, "ஆமா ஆமா ஆமா ஆமா சரி"), "c1": _rec(1, "சரி. சரி. சரி. சரி.")}
+    rows = score_clips(run, meta)
+    assert not rows[0]["loop_repeat"]  # the speaker really said it four times
+    assert rows[1]["loop_repeat"]  # punctuation no longer hides a repeat

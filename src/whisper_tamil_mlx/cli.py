@@ -10,18 +10,19 @@ CLIPS = RESULTS / "clips"
 MODELS = Path("models")
 SAMPLE_FILE = RESULTS / "sample500.txt"
 
-# name -> (description, model folder or repo, decode preset); results/clips/<name>.jsonl
-RUNS: dict[str, tuple[str, str, str]] = {
+# name -> (description, model folder or repo, decode preset, pad clips to 30 s);
+# output in results/clips/<name>.jsonl. (Final list set after the settings test; see journal.)
+RUNS: dict[str, tuple[str, str, str, bool]] = {
     "fp16-stable": ("this model, fp16, stable decoding (recommended)",
-                    "models/whisper-tamil-medium-mlx", "stable"),
+                    "models/whisper-tamil-medium-mlx", "stable", False),
     "fp16-default": ("this model, fp16, mlx-whisper default decoding",
-                     "models/whisper-tamil-medium-mlx", "default"),
+                     "models/whisper-tamil-medium-mlx", "default", False),
     "8bit-stable": ("this model, 8-bit, stable decoding",
-                    "models/whisper-tamil-medium-mlx-8bit", "stable"),
+                    "models/whisper-tamil-medium-mlx-8bit", "stable", False),
     "4bit-stable": ("this model, 4-bit, stable decoding",
-                    "models/whisper-tamil-medium-mlx-4bit", "stable"),
+                    "models/whisper-tamil-medium-mlx-4bit", "stable", False),
     "turbo-stable": ("whisper-large-v3-turbo (mlx-community), stable decoding",
-                     "mlx-community/whisper-large-v3-turbo", "stable"),
+                     "mlx-community/whisper-large-v3-turbo", "stable", False),
 }
 PARITY_RUN = "pytorch-fp32-sample500"
 GATE_POINTS = 0.5
@@ -64,11 +65,11 @@ def cmd_bench(a) -> None:
     from whisper_tamil_mlx.bench import run
 
     if a.run:
-        _, model, decode = RUNS[a.run]
+        _, model, decode, pad = RUNS[a.run]
         out = Path(a.out) if a.out else CLIPS / f"{a.run}.jsonl"
     else:
-        model, decode, out = a.model, a.decode, Path(a.out)
-    run(model, decode, out, read_ids(a.ids), a.limit)
+        model, decode, pad, out = a.model, a.decode, a.pad, Path(a.out)
+    run(model, decode, out, read_ids(a.ids), a.limit, pad)
 
 
 def cmd_parity(a) -> None:
@@ -81,6 +82,16 @@ def cmd_numeric(a) -> None:
     from whisper_tamil_mlx.numeric import run
 
     run(read_ids(a.ids), Path(a.out), a.device)
+
+
+def cmd_table(a) -> None:
+    from whisper_tamil_mlx.report import table
+
+    runs = dict(x.split("=", 1) for x in a.runs)
+    text = table({k: Path(v) for k, v in runs.items()}, a.baseline)
+    print(text)
+    if a.out:
+        Path(a.out).write_text(text)
 
 
 def cmd_score(a) -> None:
@@ -122,6 +133,7 @@ def main() -> None:
     s.add_argument("--run", choices=sorted(RUNS), help="a named run (sets model and decode)")
     s.add_argument("--model")
     s.add_argument("--decode", choices=["stable", "default"], default="stable")
+    s.add_argument("--pad", action="store_true", help="pad clips to 30 s with silence first")
     s.add_argument("--out")
     s.add_argument("--ids", help="file of clip ids to transcribe (default: all)")
     s.add_argument("--limit", type=int, help="stop after this many new clips")
@@ -138,6 +150,12 @@ def main() -> None:
     s.add_argument("--out", default=str(RESULTS / "numeric.json"))
     s.add_argument("--device")
     s.set_defaults(func=cmd_numeric)
+
+    s = sub.add_parser("table", help="compare run files on their shared clips")
+    s.add_argument("runs", nargs="+", help="name=path/to/run.jsonl")
+    s.add_argument("--baseline")
+    s.add_argument("--out")
+    s.set_defaults(func=cmd_table)
 
     s = sub.add_parser("score", help="score the runs and write results/summary.json + report.md")
     s.add_argument("--clips", default=str(CLIPS))

@@ -43,21 +43,28 @@ def build(clips_dir: Path, out_dir: Path, require_full: bool = True) -> dict:
     summary: dict = {"clips_in_split": len(meta), "loop_repeats": LOOP_REPEATS,
                      "hang_seconds": HANG_SECONDS, "runs": {}, "skipped": {}}
     rows_by_run: dict[str, list[dict]] = {}
-    for name, (desc, _, decode) in RUNS.items():
+    runs: dict[str, dict] = {}
+    for name in RUNS:
         path = clips_dir / f"{name}.jsonl"
         if not path.exists():
             summary["skipped"][name] = "not run"
             continue
         run = load_run(path)
-        missing = [i for i in all_ids if i not in run]
-        if missing and require_full:
+        if require_full and any(i not in run for i in all_ids):
             summary["skipped"][name] = f"incomplete: {len(run)}/{len(all_ids)} clips"
             continue
-        ids = [i for i in all_ids if i in run]
+        runs[name] = run
+    # Full mode: every scored run covers the whole split. Partial mode: every run is scored on
+    # the clips all of them share, so their numbers stay comparable.
+    ids = [i for i in all_ids if all(i in r for r in runs.values())]
+    summary["scored_on_clips"] = len(ids)
+    for name, run in runs.items():
+        desc, _, decode, pad = RUNS[name]
         rows = score_clips(run, meta, ids)
         rows_by_run[name] = rows
         s = summarize(rows)
-        s.update(description=desc, decode=decode, **run_meta(path))
+        s.update(description=desc, decode=decode, pad_to_30s=pad,
+                 **run_meta(clips_dir / f"{name}.jsonl"))
         if name == "fp16-stable":
             s["raw_without_cleanup"] = {
                 k: summarize(score_clips(run, meta, ids, field="text_raw"))[k]
@@ -72,7 +79,7 @@ def build(clips_dir: Path, out_dir: Path, require_full: bool = True) -> dict:
             continue
         b, q = summary["runs"]["fp16-stable"], summary["runs"][name]
         boot = paired_bootstrap(base, rows_by_run[name])
-        passed = (boot["diff_points"] <= GATE_POINTS and q["loops"] <= b["loops"]
+        passed = (boot["diff_points_exact"] <= GATE_POINTS and q["loops"] <= b["loops"]
                   and q["hangs"] <= b["hangs"])
         summary["gate"][name] = {**boot, "loops": [b["loops"], q["loops"]],
                                  "hangs": [b["hangs"], q["hangs"]], "pass": passed}
@@ -118,7 +125,8 @@ def _f(x, nd: int = 2) -> str:
 def render(s: dict) -> str:
     runs = s["runs"]
     L = ["# IndicVoices Tamil (validation) results", "",
-         f"Clips in split: {s['clips_in_split']}. WER/CER in %, against the `normalized` "
+         f"Clips in split: {s['clips_in_split']}; scored on {s['scored_on_clips']}. "
+         "WER/CER in %, against the `normalized` "
          "reference unless marked verbatim. Outputs scored after the loop cleanup unless "
          f"marked raw. Loop: a 1–4 word phrase repeated ≥{s['loop_repeats']} times back to "
          f"back, or a window that hit the token cap. Hang: one clip >{s['hang_seconds']:.0f} s.",
@@ -194,4 +202,34 @@ def render(s: dict) -> str:
         L += ["", "## Clips with an empty reference (not scored): what each run wrote", ""]
         for n, outs in empty.items():
             L.append(f"- {n}: " + "; ".join(f"`{k}` → “{v}”" for k, v in outs.items()))
+    return "\n".join(L) + "\n"
+
+
+def table(runs: dict[str, Path], baseline: str | None = None) -> str:
+    """A compact markdown comparison of any run files, scored on the clips they all share,
+    with a speaker-level paired bootstrap against `baseline` (default: the first run)."""
+    meta = load_meta()
+    loaded = {name: load_run(path) for name, path in runs.items()}
+    ids = [m["id"] for m in meta if all(m["id"] in r for r in loaded.values())]
+    rows = {name: score_clips(r, meta, ids) for name, r in loaded.items()}
+    base = baseline or next(iter(runs))
+    L = [f"Scored on {len(ids)} shared clips; WER/CER in % vs `normalized`, after cleanup.", "",
+         "| run | WER | CER | WER verbatim | raw WER | Δ WER vs " + base + " (95% CI, by speaker) "
+         "| loops | hangs | RTF | median s | p95 s |", "|---" * 11 + "|"]
+    for name, r in rows.items():
+        s = summarize(r)
+        raw = summarize(score_clips(loaded[name], meta, ids, field="text_raw"))["wer"]
+        if name == base:
+            delta = "—"
+        else:
+            b = paired_bootstrap(rows[base], r)
+            delta = f"{b['diff_points']:+.2f} [{b['ci95'][0]:+.2f}, {b['ci95'][1]:+.2f}]"
+        L.append(f"| {name} | {_f(s['wer'])} | {_f(s['cer'])} | {_f(s['wer_verbatim'])} | "
+                 f"{_f(raw)} | {delta} | {s['loops']} | {s['hangs']} | {_f(s['rtf'], 3)} | "
+                 f"{_f(s['seconds_median'])} | {_f(s['seconds_p95'])} |")
+    by = {name: summarize(r)["by_duration"] for name, r in rows.items()}
+    cols = [n for _, _, n in DURATION_BUCKETS]
+    L += ["", "| run | " + " | ".join(cols) + " |", "|---" * (len(cols) + 1) + "|"]
+    L += [f"| {name} | " + " | ".join(_f(b[c]["wer"]) for c in cols) + " |"
+          for name, b in by.items()]
     return "\n".join(L) + "\n"

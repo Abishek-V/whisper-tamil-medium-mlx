@@ -1,6 +1,6 @@
 """Score benchmark runs against IndicVoices references: WER, CER, loops, hangs, speed.
 
-Normalisation (references and outputs alike): Unicode NFC; zero-width characters removed;
+Normalisation (references and outputs alike): zero-width characters removed; Unicode NFC;
 punctuation and symbols replaced by spaces; Latin letters lowercased; whitespace collapsed.
 References also lose their tags (`<unintelligible>`, the only tag in this split).
 Model outputs keep anything bracketed (e.g. a hallucinated "[Music]"), which then counts
@@ -37,10 +37,9 @@ _DIGIT = re.compile(r"\d")
 
 
 def normalize(text: str, strip_tags: bool = False) -> str:
-    text = unicodedata.normalize("NFC", text or "")
+    text = unicodedata.normalize("NFC", (text or "").translate(_ZERO_WIDTH))
     if strip_tags:
         text = _TAG.sub(" ", text)
-    text = text.translate(_ZERO_WIDTH)
     text = "".join(" " if unicodedata.category(c)[0] in "PS" else c for c in text)
     return " ".join(text.lower().split())
 
@@ -91,11 +90,15 @@ def score_clips(run: dict[str, dict], meta: list[dict], ids: Iterable[str] | Non
             raise KeyError(f"{m['id']} missing from run")
         hyp = normalize(r[field])
         raw = r["text_raw"]
+        ref = normalize(m["normalized"], strip_tags=True)
         row = {
-            "id": m["id"], "scenario": m["scenario"], "duration": m["duration"],
-            "bucket": bucket(m["duration"]), "seconds": r["seconds"],
+            "id": m["id"], "speaker": m.get("speaker_id", m["id"]), "scenario": m["scenario"],
+            "duration": m["duration"], "bucket": bucket(m["duration"]), "seconds": r["seconds"],
             "hyp": hyp, "ref_empty": False,
-            "loop_repeat": longest_repeat(raw) >= LOOP_REPEATS,
+            # Repeats are counted on the normalised raw output (punctuation can't hide one),
+            # and not counted when the reference itself repeats that much.
+            "loop_repeat": (longest_repeat(normalize(raw)) >= LOOP_REPEATS
+                            and longest_repeat(ref) < LOOP_REPEATS),
             "hit_cap": any(c["hit_cap"] for c in r["decodes"]),
             "fallback": any(c["t"] > 0 for c in r["decodes"]),
             "hang": r["seconds"] > HANG_SECONDS,
@@ -105,7 +108,6 @@ def score_clips(run: dict[str, dict], meta: list[dict], ids: Iterable[str] | Non
             "empty_out": not hyp,
         }
         row["loop"] = row["loop_repeat"] or row["hit_cap"]
-        ref = normalize(m["normalized"], strip_tags=True)
         if not ref:
             row["ref_empty"] = True
         else:
@@ -116,8 +118,8 @@ def score_clips(run: dict[str, dict], meta: list[dict], ids: Iterable[str] | Non
     return rows
 
 
-def pct(x: float) -> float:
-    return round(100 * x, 2)
+def pct(x: float) -> float | None:
+    return None if x != x else round(100 * x, 2)  # NaN (nothing to score) -> None
 
 
 def summarize(rows: list[dict]) -> dict:
@@ -165,19 +167,26 @@ def summarize(rows: list[dict]) -> dict:
 
 
 def paired_bootstrap(a: list[dict], b: list[dict], n: int = 2000, seed: int = 0) -> dict:
-    """WER(b) − WER(a) in points, with a 95% interval from resampling clips (same clips in
-    both runs)."""
-    pairs = [(x, y) for x, y in zip(a, b, strict=True) if not x["ref_empty"]]
-    if any(x["id"] != y["id"] for x, y in pairs):
+    """WER(b) − WER(a) in points, with a 95% interval from a paired bootstrap that resamples
+    speakers (all of a speaker's clips together: clips of one speaker are not independent)."""
+    if [x["id"] for x in a] != [y["id"] for y in b]:
         raise ValueError("runs are not aligned")
+    by_speaker: dict[str, list[int]] = {}
+    for i, x in enumerate(a):
+        if not x["ref_empty"]:
+            by_speaker.setdefault(x["speaker"], []).append(i)
+    # Per speaker: reference words, errors in a, errors in b.
+    sums = [(sum(a[i]["ref_words"] for i in idx), sum(a[i]["word_errors"] for i in idx),
+             sum(b[i]["word_errors"] for i in idx)) for _, idx in sorted(by_speaker.items())]
+    words = sum(w for w, _, _ in sums)
+    point = 100 * (sum(eb for _, _, eb in sums) - sum(ea for _, ea, _ in sums)) / words
     rng = random.Random(seed)
     diffs = []
     for _ in range(n):
-        sample = [pairs[rng.randrange(len(pairs))] for _ in pairs]
-        words = sum(x["ref_words"] for x, _ in sample)
-        diffs.append(100 * (sum(y["word_errors"] for _, y in sample)
-                            - sum(x["word_errors"] for x, _ in sample)) / words)
+        sample = [sums[rng.randrange(len(sums))] for _ in sums]
+        w = sum(x[0] for x in sample)
+        diffs.append(100 * (sum(x[2] for x in sample) - sum(x[1] for x in sample)) / w)
     diffs.sort()
-    point = 100 * (rate(y for _, y in pairs) - rate(x for x, _ in pairs))
-    return {"diff_points": round(point, 2), "ci95": [round(diffs[int(0.025 * n)], 2),
-                                                     round(diffs[int(0.975 * n) - 1], 2)]}
+    return {"diff_points": round(point, 2), "diff_points_exact": point,
+            "ci95": [round(diffs[int(0.025 * n)], 2), round(diffs[int(0.975 * n) - 1], 2)],
+            "speakers": len(sums)}

@@ -16,11 +16,18 @@ PRESETS: dict[str, dict] = {
     "stable": {"temperature": 0.0, "condition_on_previous_text": False},
 }
 
-# Tamil speech is about 10 Whisper tokens a second (FLEURS references; 21 at most), so a
-# decode much longer than that is a repetition loop.
+# A decode much longer than the speech warrants is a repetition loop, so the stable preset caps
+# the tokens per 30 s window at 24 + 25 per second of audio. IndicVoices Tamil references run
+# at a median 15.6 Whisper tokens per second (95th percentile 21.4), and this model writes
+# about 0.8 times the reference's token count, so the cap leaves about 2x headroom.
 TOKENS_BASE = 24
 TOKENS_PER_SECOND = 25
-MAX_SAMPLE_LEN = 224  # mlx-whisper's own limit: half the text context
+# The cap may not exceed what fits in the decoder's 448-token context after the 3-token
+# prompt (<|startoftranscript|><|ta|><|transcribe|>). Pesu used mlx-whisper's default, 224
+# (half the context), which cut off clips longer than about 16 s mid-sentence: this model
+# never emits a timestamp mid-clip, so mlx-whisper skips the rest of a full window.
+MAX_SAMPLE_LEN = 448 - 3
+MLX_DEFAULT_SAMPLE_LEN = 448 // 2  # what mlx-whisper uses when sample_len is not given
 
 
 def sample_len(seconds: float) -> int:
@@ -34,6 +41,23 @@ def decode_options(preset: str, seconds: float) -> dict:
     if options.get("temperature") == 0.0:
         options["sample_len"] = sample_len(seconds)
     return options
+
+
+WINDOW_SAMPLES = 30 * 16_000
+
+
+def pad_audio(audio):
+    """Pad a clip shorter than 30 s with silence (zero samples) to 30 s.
+
+    transformers' feature extractor, which vasista22 trained with, pads the waveform before the
+    log-mel, so the padding the model saw is the log-mel of silence. mlx_whisper.transcribe()
+    instead takes the log-mel of the speech only and pads it with 0.0, a much louder value the
+    model never saw in training. Padding the audio first makes mlx-whisper's input match."""
+    import numpy as np
+
+    if len(audio) >= WINDOW_SAMPLES:
+        return audio
+    return np.pad(audio, (0, WINDOW_SAMPLES - len(audio)))
 
 
 # --- cleanup -------------------------------------------------------------------------------
