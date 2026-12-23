@@ -51,6 +51,11 @@ def resolve(model: str) -> Path:
     return Path(snapshot_download(model))
 
 
+def tidy(value: str) -> str:
+    """A path or command line with the home folder written as ~ (results get published)."""
+    return str(value).replace(str(Path.home()), "~")
+
+
 def _run(cmd: list[str]) -> str:
     try:
         return subprocess.run(cmd, capture_output=True, text=True, check=True).stdout.strip()
@@ -155,7 +160,7 @@ def run(model: str, decode: str, out: Path, ids: list[str] | None = None,
             raise SystemExit(f"{out} was started with other settings or weights; refusing to "
                              f"resume. Move it away to start over.\nold: {old}\nnew: {wanted}")
     meta = json.loads(meta_path.read_text()) if meta_path.exists() else {"sessions": []}
-    meta.update({"model": model, "model_path": str(path), "settings": wanted,
+    meta.update({"model": model, "model_path": tidy(path), "settings": wanted,
                  "machine": machine()})
     meta_path.write_text(json.dumps(meta, indent=2, ensure_ascii=False))
 
@@ -213,7 +218,7 @@ def run(model: str, decode: str, out: Path, ids: list[str] | None = None,
                     print(f"{session['clips']} clips, RTF {rtf:.3f}", flush=True)
     finally:
         session.update(finished=datetime.now(UTC).isoformat(timespec="seconds"),
-                       thermal_end=thermal(), argv=sys.argv,
+                       thermal_end=thermal(), argv=[tidy(a) for a in sys.argv],
                        audio_seconds=round(session["audio_seconds"], 2),
                        transcribe_seconds=round(session["transcribe_seconds"], 2),
                        **peak_memory())

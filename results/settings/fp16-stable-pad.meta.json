@@ -10,7 +10,7 @@
       "finished": "2026-12-23T22:46:18+00:00",
       "thermal_end": "Note: No thermal warning level has been recorded | Note: No performance warning level has been recorded | Note: No CPU power status has been recorded",
       "argv": [
-        "/Users/abishekv/Personal Work/Code/Python/Apps/code/whisper-tamil-mlx/.venv/bin/wtm",
+        "~/Personal Work/Code/Python/Apps/code/whisper-tamil-mlx/.venv/bin/wtm",
         "bench",
         "--model",
         "models/whisper-tamil-medium-mlx",
@@ -27,7 +27,7 @@
     }
   ],
   "model": "models/whisper-tamil-medium-mlx",
-  "model_path": "/Users/abishekv/Personal Work/Code/Python/Apps/code/whisper-tamil-mlx/models/whisper-tamil-medium-mlx",
+  "model_path": "~/Personal Work/Code/Python/Apps/code/whisper-tamil-mlx/models/whisper-tamil-medium-mlx",
   "settings": {
     "weights_sha256": "436408562ef81a40ae6c7ca0942ae1526efe6e9bc7180c81ab11fefdd359230f",
     "config": {

@@ -31,7 +31,7 @@ def run_meta(path: Path) -> dict:
         out["process_max_rss_gb"] = max(s["process_max_rss_gb"] for s in sessions)
         out["sessions"] = len(sessions)
     if meta.get("model_path"):
-        weights = Path(meta["model_path"]) / "weights.safetensors"
+        weights = Path(meta["model_path"]).expanduser() / "weights.safetensors"
         if weights.exists():
             out["weights_gb"] = round(weights.stat().st_size / 1e9, 3)
     return out
