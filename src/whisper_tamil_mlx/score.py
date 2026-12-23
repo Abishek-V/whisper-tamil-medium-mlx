@@ -136,6 +136,7 @@ def summarize(rows: list[dict]) -> dict:
 
     out = {
         "clips": len(rows),
+        "speakers": len({r["speaker"] for r in rows}),
         "scored_clips": len(scored),
         "audio_hours": round(audio / 3600, 3),
         "ref_words": sum(r["ref_words"] for r in scored),

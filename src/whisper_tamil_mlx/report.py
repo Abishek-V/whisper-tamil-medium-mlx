@@ -109,11 +109,32 @@ def build(clips_dir: Path, out_dir: Path, require_full: bool = True) -> dict:
             if parity_path.with_suffix(".meta.json").exists() else {},
         }
 
+    settings_dir = out_dir / "settings"
+    if (settings_dir / "fp16-stable.jsonl").exists():
+        settings_summary(settings_dir, meta)
+
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False))
     (out_dir / "report.md").write_text(render(summary))
     print(f"wrote {out_dir / 'summary.json'} and {out_dir / 'report.md'}")
     return summary
+
+
+def settings_summary(settings_dir: Path, meta: list[dict]) -> dict:
+    """The padding test (500-clip sample): stock vs padded to 30 s, as JSON for the card."""
+    names = {"stock": "fp16-stable", "padded": "fp16-stable-pad"}
+    loaded = {k: load_run(settings_dir / f"{v}.jsonl") for k, v in names.items()}
+    ids = [m["id"] for m in meta if all(m["id"] in r for r in loaded.values())]
+    rows = {k: score_clips(r, meta, ids) for k, r in loaded.items()}
+    out = {"clips": len(ids)}
+    for k, r in rows.items():
+        sm = summarize(r)
+        out[k] = {key: sm[key] for key in ("wer", "cer", "wer_verbatim", "loops", "hangs", "rtf",
+                                           "seconds_median", "seconds_p95", "by_duration")}
+        out[k]["raw_wer"] = summarize(score_clips(loaded[k], meta, ids, field="text_raw"))["wer"]
+    out["padded_minus_stock"] = paired_bootstrap(rows["stock"], rows["padded"])
+    (settings_dir / "summary.json").write_text(json.dumps(out, indent=2, ensure_ascii=False))
+    return out
 
 
 def _f(x, nd: int = 2) -> str:

@@ -94,6 +94,12 @@ def cmd_table(a) -> None:
         Path(a.out).write_text(text)
 
 
+def cmd_release(a) -> None:
+    from whisper_tamil_mlx.card import release
+
+    release(Path(a.out))
+
+
 def cmd_score(a) -> None:
     from whisper_tamil_mlx.report import build
 
@@ -156,6 +162,10 @@ def main() -> None:
     s.add_argument("--baseline")
     s.add_argument("--out")
     s.set_defaults(func=cmd_table)
+
+    s = sub.add_parser("release", help="render the cards and assemble the upload folders")
+    s.add_argument("--out", default="release")
+    s.set_defaults(func=cmd_release)
 
     s = sub.add_parser("score", help="score the runs and write results/summary.json + report.md")
     s.add_argument("--clips", default=str(CLIPS))
