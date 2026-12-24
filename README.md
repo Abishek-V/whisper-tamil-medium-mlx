@@ -41,12 +41,17 @@ The benchmark uses the Tamil validation split of
 terms on Hugging Face and `hf auth login` first; 455 MB).
 
 ```sh
-./scripts/run_all.sh             # 5 runs x 5,276 clips, ~1–2 h each on an M5; resumable
-uv run wtm parity                # the PyTorch original on results/sample500.txt
-uv run wtm numeric               # teacher-forced logits: PyTorch vs each MLX version
+./scripts/run_all.sh             # every full run, then parity and numeric; resumable
+./scripts/settings_test.sh       # the extra runs on the 500-clip sample (padding; turbo default)
 uv run wtm score                 # results/summary.json and results/report.md
+uv run wtm release               # renders the model cards into release/ and this README's results
 uv run pytest -q
 ```
+
+`run_all.sh` runs, one at a time: the five 5,276-clip runs (on an M5: fp16 1 h 38 min, 8-bit 1 h
+20 min, 4-bit 1 h 3 min, turbo 1 h 14 min, fp16 with mlx-whisper's default decoding about 4 h),
+`wtm parity` (the PyTorch original on `results/sample500.txt`, 35 min) and `wtm numeric`
+(teacher-forced logits, PyTorch against each MLX version on the same sample).
 
 `results/clips/*.jsonl` holds every clip's output, timing and decoder statistics, keyed by the
 IndicVoices file name (no reference text, no audio). `uv run wtm score` rebuilds every table
