@@ -1,0 +1,98 @@
+{
+  "clips": 500,
+  "stock": {
+    "wer": 57.94,
+    "cer": 25.46,
+    "wer_verbatim": 54.46,
+    "loops": 2,
+    "hangs": 0,
+    "rtf": 0.2057,
+    "seconds_median": 0.906,
+    "seconds_p95": 2.927,
+    "by_duration": {
+      "<2 s": {
+        "clips": 165,
+        "words": 441,
+        "wer": 61.68,
+        "cer": 32.92
+      },
+      "2–5 s": {
+        "clips": 102,
+        "words": 852,
+        "wer": 62.32,
+        "cer": 29.32
+      },
+      "5–10 s": {
+        "clips": 145,
+        "words": 2201,
+        "wer": 57.06,
+        "cer": 24.56
+      },
+      "10–20 s": {
+        "clips": 80,
+        "words": 2290,
+        "wer": 57.69,
+        "cer": 24.6
+      },
+      "20–30 s": {
+        "clips": 8,
+        "words": 396,
+        "wer": 50.76,
+        "cer": 21.23
+      }
+    },
+    "raw_wer": 57.91
+  },
+  "padded": {
+    "wer": 57.61,
+    "cer": 25.16,
+    "wer_verbatim": 54.28,
+    "loops": 2,
+    "hangs": 0,
+    "rtf": 0.2026,
+    "seconds_median": 0.952,
+    "seconds_p95": 2.597,
+    "by_duration": {
+      "<2 s": {
+        "clips": 165,
+        "words": 441,
+        "wer": 59.86,
+        "cer": 31.08
+      },
+      "2–5 s": {
+        "clips": 102,
+        "words": 852,
+        "wer": 59.98,
+        "cer": 27.03
+      },
+      "5–10 s": {
+        "clips": 145,
+        "words": 2201,
+        "wer": 56.47,
+        "cer": 23.96
+      },
+      "10–20 s": {
+        "clips": 80,
+        "words": 2290,
+        "wer": 58.73,
+        "cer": 26.12
+      },
+      "20–30 s": {
+        "clips": 8,
+        "words": 396,
+        "wer": 49.75,
+        "cer": 17.26
+      }
+    },
+    "raw_wer": 57.57
+  },
+  "padded_minus_stock": {
+    "diff_points": -0.34,
+    "diff_points_exact": -0.33980582524271846,
+    "ci95": [
+      -1.18,
+      0.41
+    ],
+    "speakers": 240
+  }
+}

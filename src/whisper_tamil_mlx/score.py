@@ -24,7 +24,7 @@ from pathlib import Path
 import jiwer
 
 from whisper_tamil_mlx.data import DURATION_BUCKETS, bucket
-from whisper_tamil_mlx.decoding import longest_repeat
+from whisper_tamil_mlx.decoding import MLX_DEFAULT_SAMPLE_LEN, longest_repeat
 
 LOOP_REPEATS = 4  # a 1–4 word phrase this many times back to back counts as a loop
 HANG_SECONDS = 10.0  # one clip (≤30 s of audio) taking longer than this counts as a hang
@@ -106,6 +106,10 @@ def score_clips(run: dict[str, dict], meta: list[dict], ids: Iterable[str] | Non
             "has_latin": bool(_LATIN.search(raw)),
             "other_script": other_script(raw),
             "empty_out": not hyp,
+            # Tokens of the decodes that were kept: with a fallback, only the last decode of
+            # each window counts (that is the window's output).
+            "tokens": sum(_kept(r["decodes"])),
+            "tokens_window_max": max(_kept(r["decodes"]), default=0),
         }
         row["loop"] = row["loop_repeat"] or row["hit_cap"]
         if not ref:
@@ -116,6 +120,19 @@ def score_clips(run: dict[str, dict], meta: list[dict], ids: Iterable[str] | Non
             row.update({"v_" + k: v[k] for k in ("ref_words", "word_errors")})
         rows.append(row)
     return rows
+
+
+def _kept(decodes: list[dict]) -> list[int]:
+    """Token count of the decode kept for each window. A window starts with a decode at
+    temperature 0; any decodes after it, until the next window, are fallback retries, and
+    mlx-whisper keeps the last one."""
+    kept: list[int] = []
+    for c in decodes:
+        if c["t"] == 0.0 or not kept:
+            kept.append(c["n"])
+        else:
+            kept[-1] = c["n"]
+    return kept
 
 
 def pct(x: float) -> float | None:
@@ -164,6 +181,17 @@ def summarize(rows: list[dict]) -> dict:
         "outputs_with_other_script": sum(r["other_script"] for r in rows),
         "empty_ref_outputs": {r["id"]: r["hyp"] for r in rows if r["ref_empty"]},
     }
+    # Tokens the model wrote per second of audio (clips of 2 s or more, where the rate means
+    # something), against the cap of 24 + 25 per second.
+    tps = sorted(r["tokens"] / r["duration"] for r in rows if r["duration"] >= 2)
+    if tps:
+        out["tokens_per_second_median"] = round(statistics.median(tps), 1)
+        out["tokens_per_second_p99"] = round(tps[min(len(tps) - 1, int(0.99 * len(tps)))], 1)
+    out["tokens_window_max"] = max((r["tokens_window_max"] for r in rows), default=0)
+    # Clips whose output needed more tokens than mlx-whisper's built-in cap (used when no
+    # sample_len is given): with default settings, their end would be cut off.
+    out["clips_over_default_cap"] = sum(r["tokens_window_max"] > MLX_DEFAULT_SAMPLE_LEN
+                                        for r in rows)
     return out
 
 

@@ -130,3 +130,11 @@ def test_repeat_in_reference_is_not_a_loop():
     rows = score_clips(run, meta)
     assert not rows[0]["loop_repeat"]  # the speaker really said it four times
     assert rows[1]["loop_repeat"]  # punctuation no longer hides a repeat
+
+
+def test_kept_tokens_last_decode_per_window():
+    from whisper_tamil_mlx.score import _kept
+
+    decodes = [{"t": 0.0, "n": 40}, {"t": 0.2, "n": 30}, {"t": 0.4, "n": 20},  # window 1
+               {"t": 0.0, "n": 10}]  # window 2
+    assert _kept(decodes) == [20, 10]

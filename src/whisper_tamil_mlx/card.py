@@ -58,6 +58,54 @@ def quantised_section(ctx: dict) -> tuple[str, str]:
     return head + "\n".join(lines) + "\n", "".join(rows)
 
 
+README_ROWS = [("fp16-stable", "float16, recommended settings"),
+               ("fp16-default", "float16, mlx-whisper's default decoding"),
+               ("8bit-stable", "8-bit, recommended settings"),
+               ("4bit-stable", "4-bit, recommended settings"),
+               ("turbo-stable", "whisper-large-v3-turbo, recommended settings")]
+
+
+def readme_results(ctx: dict, cards: Path = Path("cards")) -> str:
+    """The README's results block: one row per finished run, and the gate outcome."""
+    rows = []
+    for run, label in README_ROWS:
+        r = ctx["runs"].get(run)
+        if r is None:
+            continue
+        rows.append(f"| {label} | {r['wer']:.2f} | {r['cer']:.2f} | {r['wer_verbatim']:.2f} | "
+                    f"{r['rtf']:.3f} | {r['loops']} | {r['hangs']} | {r['weights_gb']:.2f} GB |")
+    gate = []
+    for run, bits in VARIANTS.items():
+        g = ctx["gate"].get(run)
+        if g is None:
+            continue
+        verdict = ("passed, released" if g["pass"]
+                   else "failed, not released")
+        gate.append(f"{bits}-bit: {g['diff_points']:+.2f} WER points against float16 (95% CI "
+                    f"{g['ci95'][0]:+.2f} to {g['ci95'][1]:+.2f}), loops {g['loops'][0]} → "
+                    f"{g['loops'][1]}, hangs {g['hangs'][0]} → {g['hangs'][1]}: {verdict}.")
+    gate_text = ""
+    if gate:
+        gate_text = ("\nThe 8-bit and 4-bit versions had to meet a bar set before testing: at "
+                     "most +0.5 WER points against float16, and no more loops or hangs.\n\n"
+                     + "\n".join(f"- {x}" for x in gate) + "\n")
+    text = (cards / "readme_results.template.md").read_text()
+    return text.format(**ctx, rows="\n".join(rows), gate=gate_text)
+
+
+def update_readme(ctx: dict, readme: Path = Path("README.md"),
+                  cards: Path = Path("cards")) -> None:
+    """Replace the block between the README's RESULTS markers with freshly rendered results."""
+    start, end = "<!-- RESULTS -->\n", "<!-- /RESULTS -->"
+    text = readme.read_text()
+    if start not in text or end not in text:
+        raise SystemExit(f"{readme} lacks the RESULTS markers")
+    head, rest = text.split(start, 1)
+    _, tail = rest.split(end, 1)
+    readme.write_text(head + start + readme_results(ctx, cards) + end + tail)
+    print(f"updated {readme}")
+
+
 def release(out: Path = Path("release"), results: Path = Path("results"),
             cards: Path = Path("cards")) -> list[Path]:
     """Render every card and assemble one upload folder per released model."""
@@ -82,4 +130,5 @@ def release(out: Path = Path("release"), results: Path = Path("results"),
         (folder / "README.md").write_text(template_text.format(**c))
         folders.append(folder)
         print(f"wrote {folder}")
+    update_readme(ctx, cards=cards)
     return folders
