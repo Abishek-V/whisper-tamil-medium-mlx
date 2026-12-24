@@ -94,5 +94,44 @@
       0.41
     ],
     "speakers": 240
+  },
+  "turbo": {
+    "default": {
+      "wer": 110.13,
+      "cer": 74.15,
+      "loops": 119,
+      "loops_repeat": 29,
+      "loops_cap": 112,
+      "cap_hits_retried": 62,
+      "hangs": 141,
+      "fallback_clips": 273,
+      "empty_outputs": 42,
+      "outputs_with_latin": 138,
+      "outputs_with_other_script": 52,
+      "clips": 500
+    },
+    "stable": {
+      "wer": 87.22,
+      "cer": 51.27,
+      "loops": 95,
+      "loops_repeat": 62,
+      "loops_cap": 87,
+      "cap_hits_retried": 0,
+      "hangs": 0,
+      "fallback_clips": 0,
+      "empty_outputs": 18,
+      "outputs_with_latin": 25,
+      "outputs_with_other_script": 24,
+      "clips": 500
+    },
+    "default_minus_stable": {
+      "diff_points": 22.91,
+      "diff_points_exact": 22.9126213592233,
+      "ci95": [
+        13.54,
+        34.06
+      ],
+      "speakers": 240
+    }
   }
 }
