@@ -29,6 +29,15 @@ NAMES = {"fp16-stable": "whisper-tamil-medium-mlx",
          "4bit-stable": "whisper-tamil-medium-mlx-4bit"}
 
 
+# What reading a failed variant's loops by hand showed (JOURNAL.md 6.3); format fields: q = the
+# variant's summary, b = float16's.
+FAIL_NOTES = {
+    "4bit-stable": ("Most of its extra loops ran into the token cap ({q[loops_cap]} clips, "
+                    "against {b[loops_cap]} for float16): a short word like \"சரி\" repeated "
+                    "until the cap, or a news-style sentence on a near-silent clip."),
+}
+
+
 def quantised_section(ctx: dict) -> tuple[str, str]:
     """The fp16 card's note on the smaller versions, and its extra speed-table rows, both from
     the gate results."""
@@ -48,9 +57,12 @@ def quantised_section(ctx: dict) -> tuple[str, str]:
                         f"{q['mlx_peak_gb']:.2f} GB | {q['rtf']:.3f} | "
                         f"{q['seconds_median']:.2f} | {q['seconds_p95']:.2f} |\n")
         else:
+            note = FAIL_NOTES.get(run, "")
+            if note:
+                note = " " + note.format(q=q, b=ctx["runs"]["fp16-stable"])
             lines.append(f"- **{bits}-bit: not released.** It failed the bar set before testing "
                          f"(at most +0.5 WER points against float16, and no more loops or "
-                         f"hangs): {summary}.")
+                         f"hangs): {summary}.{note}")
     if not lines:
         return "", ""
     head = ("Smaller versions, quantised from this one and tested on the same benchmark "
@@ -90,7 +102,7 @@ def readme_results(ctx: dict, cards: Path = Path("cards")) -> str:
                      "most +0.5 WER points against float16, and no more loops or hangs.\n\n"
                      + "\n".join(f"- {x}" for x in gate) + "\n")
     text = (cards / "readme_results.template.md").read_text()
-    return text.format(**ctx, rows="\n".join(rows), gate=gate_text)
+    return text.format(**ctx, result_rows="\n".join(rows), gate_text=gate_text)
 
 
 def update_readme(ctx: dict, readme: Path = Path("README.md"),

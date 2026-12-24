@@ -7,8 +7,8 @@ WER and CER in %, against the `normalized` reference, on an Apple M5 (24 GB).
 
 | | WER | CER | WER (verbatim) | Real-time factor | Loops | Hangs | Weights |
 |---|---|---|---|---|---|---|---|
-{rows}
-{gate}
+{result_rows}
+{gate_text}
 
 The model card on Hugging Face explains the settings, the scoring and the weak spots.
 [`results/report.md`](results/report.md) has every table (by scenario, by duration, output

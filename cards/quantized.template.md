@@ -54,7 +54,7 @@ The same as the float16 version, with this repo's name:
 import mlx_whisper
 from mlx_whisper.audio import SAMPLE_RATE, load_audio
 
-audio = load_audio("clip.wav")
+audio = load_audio("clip.wav")  # 16 kHz mono float32 (needs ffmpeg)
 seconds = len(audio) / SAMPLE_RATE
 text = mlx_whisper.transcribe(
     audio,
