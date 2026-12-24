@@ -111,7 +111,7 @@ def build(clips_dir: Path, out_dir: Path, require_full: bool = True) -> dict:
 
     settings_dir = out_dir / "settings"
     if (settings_dir / "fp16-stable.jsonl").exists():
-        settings_summary(settings_dir, meta)
+        settings_summary(settings_dir, meta, clips_dir)
 
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False))
@@ -120,7 +120,7 @@ def build(clips_dir: Path, out_dir: Path, require_full: bool = True) -> dict:
     return summary
 
 
-def settings_summary(settings_dir: Path, meta: list[dict]) -> dict:
+def settings_summary(settings_dir: Path, meta: list[dict], clips_dir: Path) -> dict:
     """The padding test (500-clip sample): stock vs padded to 30 s, as JSON for the card."""
     names = {"stock": "fp16-stable", "padded": "fp16-stable-pad"}
     loaded = {k: load_run(settings_dir / f"{v}.jsonl") for k, v in names.items()}
@@ -133,8 +133,28 @@ def settings_summary(settings_dir: Path, meta: list[dict]) -> dict:
                                            "seconds_median", "seconds_p95", "by_duration")}
         out[k]["raw_wer"] = summarize(score_clips(loaded[k], meta, ids, field="text_raw"))["wer"]
     out["padded_minus_stock"] = paired_bootstrap(rows["stock"], rows["padded"])
+    out.update(turbo_settings(settings_dir, clips_dir, meta))
     (settings_dir / "summary.json").write_text(json.dumps(out, indent=2, ensure_ascii=False))
     return out
+
+
+TURBO_KEYS = ("wer", "cer", "loops", "loops_repeat", "loops_cap", "hangs", "fallback_clips",
+              "empty_outputs", "outputs_with_latin", "outputs_with_other_script", "clips")
+
+
+def turbo_settings(settings_dir: Path, clips_dir: Path, meta: list[dict]) -> dict:
+    """Turbo with mlx-whisper's default decoding (500-clip sample, untimed: it shared the GPU
+    with the parity run) against turbo-stable from the full run, on the same clips."""
+    default_path = settings_dir / "turbo-default.jsonl"
+    stable_path = clips_dir / "turbo-stable.jsonl"
+    if not default_path.exists() or not stable_path.exists():
+        return {}
+    runs = {"default": load_run(default_path), "stable": load_run(stable_path)}
+    ids = [m["id"] for m in meta if all(m["id"] in r for r in runs.values())]
+    rows = {k: score_clips(r, meta, ids) for k, r in runs.items()}
+    out = {k: {key: summarize(r)[key] for key in TURBO_KEYS} for k, r in rows.items()}
+    out["default_minus_stable"] = paired_bootstrap(rows["stable"], rows["default"])
+    return {"turbo": out}
 
 
 def _f(x, nd: int = 2) -> str:
