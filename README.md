@@ -8,6 +8,33 @@ theirs; this repo only converts it and benchmarks the conversion on Tamil speech
 the model, so it can't have been trained on it.
 
 <!-- RESULTS -->
+## Results
+
+AI4Bharat [IndicVoices](https://huggingface.co/datasets/ai4bharat/IndicVoices), Tamil validation
+split: 5,276 clips, 8.26 hours,
+553 speakers, released after the model, so it can't have been trained
+on it. WER and CER in %, against the `normalized` reference. Real-time factor (processing time ÷
+audio length) measured on an Apple M5 (24 GB).
+
+| | WER | CER | WER (verbatim) | Real-time factor | Loops | Hangs | Weights |
+|---|---|---|---|---|---|---|---|
+| float16, recommended settings | 59.38 | 26.07 | 56.08 | 0.197 | 19 | 0 | 1.53 GB |
+| float16, mlx-whisper's default decoding | 61.24 | 28.86 | 58.16 | 0.667 | 144 | 840 | 1.53 GB |
+| 8-bit, recommended settings | 59.35 | 26.02 | 56.04 | 0.162 | 18 | 0 | 0.82 GB |
+| 4-bit, recommended settings | 60.46 | 26.84 | 56.92 | 0.127 | 29 | 0 | 0.44 GB |
+| whisper-large-v3-turbo, recommended settings | 89.35 | 52.47 | 90.17 | 0.149 | 964 | 0 | 1.61 GB |
+
+The 8-bit and 4-bit versions had to meet a bar set before testing: at most +0.5 WER points against float16, and no more loops or hangs.
+
+- 8-bit: -0.04 WER points against float16 (95% CI -0.08 to +0.00), loops 19 → 18, hangs 0 → 0: passed, released.
+- 4-bit: +1.07 WER points against float16 (95% CI +0.85 to +1.27), loops 19 → 29, hangs 0 → 0: failed, not released.
+
+
+The [model card](https://huggingface.co/abishek-v/whisper-tamil-medium-mlx) explains the
+settings, the scoring and the weak spots. [`results/report.md`](results/report.md) has the
+detailed tables (by scenario, by duration, output checks, the PyTorch parity check),
+`results/summary.json` the same numbers as JSON, `results/numeric.json` the teacher-forced
+check, and `results/settings/` the extra runs on the 500-clip sample.
 <!-- /RESULTS -->
 
 ## What the conversion changes
@@ -54,7 +81,7 @@ uv run pytest -q
 20 min, 4-bit 1 h 3 min, turbo 1 h 14 min), then `wtm parity` (the PyTorch original on
 `results/sample500.txt`, 35 min) and `wtm numeric` (teacher-forced logits, PyTorch against each
 MLX version on the same sample), and last the slowest run, fp16 with mlx-whisper's default
-decoding (<!--DEFAULT-TIME-->).
+decoding (5 h 31 min).
 
 `results/clips/*.jsonl` holds every clip's output, timing and decoder statistics, keyed by the
 IndicVoices file name (no reference text, no audio). `uv run wtm score` rebuilds every table

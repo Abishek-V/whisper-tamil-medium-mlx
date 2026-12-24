@@ -96,6 +96,18 @@ def build(clips_dir: Path, out_dir: Path, require_full: bool = True) -> dict:
         summary["runs"]["fp16-default"]["cap_hits_long_speech"] = sum(
             x["hit_cap"] and b["tokens_window_max"] > MLX_DEFAULT_SAMPLE_LEN
             and not b["loop_repeat"] for x, b in zip(d, base, strict=True))
+        summary["runs"]["fp16-default"]["loops_other"] = (
+            summary["runs"]["fp16-default"]["loops"]
+            - summary["runs"]["fp16-default"]["cap_hits_long_speech"])
+        summary["runs"]["fp16-default"]["hangs_with_fallback"] = sum(
+            x["hang"] and x["fallback"] for x in d)
+        # Did the temperature retries help? Per retried clip, the kept output against the one
+        # greedy pass of the recommended settings.
+        fb = [(x, b) for x, b in zip(d, base, strict=True) if x["fallback"] and not x["ref_empty"]]
+        summary["runs"]["fp16-default"]["fallback_vs_stable"] = {
+            "clips": len(fb),
+            "more_errors": sum(x["word_errors"] > b["word_errors"] for x, b in fb),
+            "fewer_errors": sum(x["word_errors"] < b["word_errors"] for x, b in fb)}
     if base is not None and "turbo-stable" in rows_by_run:
         # The references never contain digits, Latin letters or other scripts, so such output
         # always counts as wrong. Scored on the clips where turbo wrote only Tamil script, the
