@@ -8,6 +8,7 @@ from pathlib import Path
 
 from whisper_tamil_mlx.cli import GATE_POINTS, PARITY_RUN, RUNS
 from whisper_tamil_mlx.data import DURATION_BUCKETS, load_meta
+from whisper_tamil_mlx.decoding import MLX_DEFAULT_SAMPLE_LEN
 from whisper_tamil_mlx.score import (
     HANG_SECONDS,
     LOOP_REPEATS,
@@ -86,6 +87,15 @@ def build(clips_dir: Path, out_dir: Path, require_full: bool = True) -> dict:
     for name in ("turbo-stable", "fp16-default"):
         if base is not None and name in rows_by_run:
             summary["runs"][name]["vs_fp16_stable"] = paired_bootstrap(base, rows_by_run[name])
+            summary["runs"][name]["rtf_ratio_vs_fp16_stable"] = round(
+                summary["runs"][name]["rtf"] / summary["runs"]["fp16-stable"]["rtf"], 1)
+    if base is not None and "fp16-default" in rows_by_run:
+        # Default decoding's own cap is 224 tokens. A kept capped decode on a clip whose stable
+        # output needed more than 224 tokens, with no repeat, is long speech cut off, not a loop.
+        d = rows_by_run["fp16-default"]
+        summary["runs"]["fp16-default"]["cap_hits_long_speech"] = sum(
+            x["hit_cap"] and b["tokens_window_max"] > MLX_DEFAULT_SAMPLE_LEN
+            and not b["loop_repeat"] for x, b in zip(d, base, strict=True))
     if base is not None and "turbo-stable" in rows_by_run:
         # The references never contain digits, Latin letters or other scripts, so such output
         # always counts as wrong. Scored on the clips where turbo wrote only Tamil script, the
