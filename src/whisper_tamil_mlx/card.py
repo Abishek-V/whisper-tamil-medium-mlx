@@ -8,6 +8,7 @@ hand, so a card can't drift from results/summary.json.
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
 
@@ -114,7 +115,11 @@ def update_readme(ctx: dict, readme: Path = Path("README.md"),
         raise SystemExit(f"{readme} lacks the RESULTS markers")
     head, rest = text.split(start, 1)
     _, tail = rest.split(end, 1)
-    readme.write_text(head + start + readme_results(ctx, cards) + end + tail)
+    text = head + start + readme_results(ctx, cards) + end + tail
+    left = [ln for ln in text.splitlines() if "<!--" in ln and "RESULTS" not in ln]
+    if left:
+        raise SystemExit(f"unfilled markers in {readme}: {left}")
+    readme.write_text(text)
     print(f"updated {readme}")
 
 
@@ -139,6 +144,8 @@ def release(out: Path = Path("release"), results: Path = Path("results"),
     for run, template_text, c in targets:
         folder = out / NAMES[run]
         copy_model(Path(MODEL_DIRS[run]), folder)
+        # Apache-2.0 §4(a): recipients get a copy of the licence.
+        shutil.copy2("LICENSE", folder / "LICENSE")
         (folder / "README.md").write_text(template_text.format(**c))
         folders.append(folder)
         print(f"wrote {folder}")

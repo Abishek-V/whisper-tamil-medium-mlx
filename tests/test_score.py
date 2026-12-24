@@ -138,3 +138,14 @@ def test_kept_tokens_last_decode_per_window():
     decodes = [{"t": 0.0, "n": 40}, {"t": 0.2, "n": 30}, {"t": 0.4, "n": 20},  # window 1
                {"t": 0.0, "n": 10}]  # window 2
     assert _kept(decodes) == [20, 10]
+
+
+def test_cap_counts_only_on_kept_decode():
+    meta = [_meta(0, "அ ஆ இ"), _meta(1, "அ ஆ இ")]
+    retried = [{"t": 0.0, "n": 99, "cap": 99, "hit_cap": True},   # capped, then retried
+               {"t": 0.2, "n": 3, "cap": 99, "hit_cap": False}]   # the kept decode
+    kept_capped = [{"t": 0.0, "n": 3, "cap": 99, "hit_cap": False},
+                   {"t": 0.2, "n": 99, "cap": 99, "hit_cap": True}]
+    run = {"c0": _rec(0, "அ ஆ இ", decodes=retried), "c1": _rec(1, "அ ஆ இ", decodes=kept_capped)}
+    s = summarize(score_clips(run, meta))
+    assert s["loops_cap"] == 1 and s["cap_hits_retried"] == 1 and s["fallback_clips"] == 2

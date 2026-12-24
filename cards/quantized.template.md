@@ -3,6 +3,7 @@ license: apache-2.0
 language:
 - ta
 base_model: vasista22/whisper-tamil-medium
+base_model_relation: quantized
 pipeline_tag: automatic-speech-recognition
 library_name: mlx
 tags:
@@ -44,7 +45,7 @@ That card has the full details: credits, usage, the benchmark, and what was chan
 | Size | {q[weights_gb]:.2f} GB (float16 version: {runs[fp16-stable][weights_gb]:.2f} GB) |
 | Quantisation | {bits}-bit, group size 64, every Linear and Embedding layer, made with MLX's `nn.quantize` from the float16 conversion. The encoder's position table stays float16. |
 | Runs with | [mlx-whisper](https://pypi.org/project/mlx-whisper/) (tested with 0.4.3, MLX 0.33.0) |
-| Licence | Apache-2.0, the same as the original |
+| Licence | Apache-2.0, the same as the original (text in this repo's `LICENSE` file) |
 
 ## Use
 
@@ -69,21 +70,24 @@ text = mlx_whisper.transcribe(
 ## Accuracy against the float16 version
 
 Results on AI4Bharat's [IndicVoices](https://huggingface.co/datasets/ai4bharat/IndicVoices)
-Tamil validation split ({q[clips]:,} clips, {q[audio_hours]:.2f} hours, speech the model has not
-seen), with the same settings and machine as the float16 card (Apple M5, 24 GB):
+Tamil validation split ({q[clips]:,} clips, {q[audio_hours]:.2f} hours, released after the
+model, so it can't have been trained on it), with the same settings and machine as the float16
+card (Apple M5, 24 GB):
 
 | | WER | CER | WER (verbatim) | Loops | Hangs | Real-time factor | Median s per clip | Peak MLX memory |
 |---|---|---|---|---|---|---|---|---|
 | float16 | {runs[fp16-stable][wer]:.2f} | {runs[fp16-stable][cer]:.2f} | {runs[fp16-stable][wer_verbatim]:.2f} | {runs[fp16-stable][loops]} | {runs[fp16-stable][hangs]} | {runs[fp16-stable][rtf]:.3f} | {runs[fp16-stable][seconds_median]:.2f} | {runs[fp16-stable][mlx_peak_gb]:.2f} GB |
 | **{bits}-bit** | **{q[wer]:.2f}** | **{q[cer]:.2f}** | {q[wer_verbatim]:.2f} | {q[loops]} | {q[hangs]} | {q[rtf]:.3f} | {q[seconds_median]:.2f} | {q[mlx_peak_gb]:.2f} GB |
 
-The WER difference from float16 is {g[diff_points]:+.2f} points, with a 95% interval of
-{g[ci95][0]:+.2f} to {g[ci95][1]:+.2f}. The interval comes from a paired bootstrap that
-resamples speakers. This version was released because it met the bar set before testing:
+The WER difference from float16 is {g[diff_points]:+.2f} points (computed before rounding),
+with a 95% interval of {g[ci95][0]:+.2f} to {g[ci95][1]:+.2f}. The interval comes from a paired
+bootstrap that resamples speakers. This version was released because it met the bar set before testing:
 at most +0.5 WER points against float16, and no more loops or hangs.
 
 ## Credits and licences
 
 The same as [the float16 card](https://huggingface.co/abishek-v/whisper-tamil-medium-mlx#credits-and-licences):
 the model is vasista22's (Apache-2.0), the base is OpenAI Whisper (MIT), the runtime is MLX and
-mlx-whisper (MIT), and the benchmark data is AI4Bharat's IndicVoices (CC-BY-4.0).
+mlx-whisper (MIT), and the benchmark data is AI4Bharat's IndicVoices
+([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). Please credit and cite the original
+authors.

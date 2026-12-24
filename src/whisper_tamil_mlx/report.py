@@ -24,7 +24,8 @@ def run_meta(path: Path) -> dict:
         return {}
     meta = json.loads(meta_path.read_text())
     sessions = meta.get("sessions", [])
-    out = {"model_path": meta.get("model_path"), "weights_sha256": meta.get("weights_sha256"),
+    out = {"model_path": meta.get("model_path"),
+           "weights_sha256": meta.get("settings", {}).get("weights_sha256"),
            "machine": meta.get("machine")}
     if sessions:
         out["mlx_peak_gb"] = max(s["mlx_peak_gb"] for s in sessions)
@@ -65,11 +66,10 @@ def build(clips_dir: Path, out_dir: Path, require_full: bool = True) -> dict:
         s = summarize(rows)
         s.update(description=desc, decode=decode, pad_to_30s=pad,
                  **run_meta(clips_dir / f"{name}.jsonl"))
-        if name == "fp16-stable":
-            s["raw_without_cleanup"] = {
-                k: summarize(score_clips(run, meta, ids, field="text_raw"))[k]
-                for k in ("wer", "cer", "wer_verbatim")
-            }
+        s["raw_without_cleanup"] = {
+            k: summarize(score_clips(run, meta, ids, field="text_raw"))[k]
+            for k in ("wer", "cer", "wer_verbatim")
+        }
         summary["runs"][name] = s
 
     base = rows_by_run.get("fp16-stable")
@@ -86,6 +86,19 @@ def build(clips_dir: Path, out_dir: Path, require_full: bool = True) -> dict:
     for name in ("turbo-stable", "fp16-default"):
         if base is not None and name in rows_by_run:
             summary["runs"][name]["vs_fp16_stable"] = paired_bootstrap(base, rows_by_run[name])
+    if base is not None and "turbo-stable" in rows_by_run:
+        # The references never contain digits, Latin letters or other scripts, so such output
+        # always counts as wrong. Scored on the clips where turbo wrote only Tamil script, the
+        # gap shows how much of turbo's deficit that rule explains.
+        turbo = rows_by_run["turbo-stable"]
+        keep = [i for i, r in enumerate(turbo)
+                if not (r["has_digit"] or r["has_latin"] or r["other_script"])]
+        t_rows, b_rows = [turbo[i] for i in keep], [base[i] for i in keep]
+        summary["runs"]["turbo-stable"]["tamil_script_only"] = {
+            "clips": len(keep), "scored_clips": sum(not r["ref_empty"] for r in t_rows),
+            "turbo_wer": summarize(t_rows)["wer"], "fp16_wer": summarize(b_rows)["wer"],
+            "turbo_minus_fp16": paired_bootstrap(b_rows, t_rows),
+        }
 
     parity_path = clips_dir / f"{PARITY_RUN}.jsonl"
     if parity_path.exists() and (clips_dir / "fp16-stable.jsonl").exists():
@@ -138,7 +151,8 @@ def settings_summary(settings_dir: Path, meta: list[dict], clips_dir: Path) -> d
     return out
 
 
-TURBO_KEYS = ("wer", "cer", "loops", "loops_repeat", "loops_cap", "hangs", "fallback_clips",
+TURBO_KEYS = ("wer", "cer", "loops", "loops_repeat", "loops_cap", "cap_hits_retried", "hangs",
+              "fallback_clips",
               "empty_outputs", "outputs_with_latin", "outputs_with_other_script", "clips")
 
 
@@ -166,11 +180,14 @@ def _f(x, nd: int = 2) -> str:
 def render(s: dict) -> str:
     runs = s["runs"]
     L = ["# IndicVoices Tamil (validation) results", "",
-         f"Clips in split: {s['clips_in_split']}; scored on {s['scored_on_clips']}. "
+         f"Clips in split: {s['clips_in_split']}; runs scored on {s['scored_on_clips']} "
+         "(WER and CER leave out clips whose reference is empty). "
          "WER/CER in %, against the `normalized` "
          "reference unless marked verbatim. Outputs scored after the loop cleanup unless "
          f"marked raw. Loop: a 1–4 word phrase repeated ≥{s['loop_repeats']} times back to "
-         f"back, or a window that hit the token cap. Hang: one clip >{s['hang_seconds']:.0f} s.",
+         "back (and not in the reference), or a window whose kept decode hit the token cap. "
+         f"Hang: one clip >{s['hang_seconds']:.0f} s. Differences are computed before "
+         "rounding; 95% intervals come from a paired bootstrap over speakers.",
          "", "| run | WER | CER | WER verbatim | RTF | median s/clip | p95 s | max s | loops "
          "| hangs | MLX peak GB | weights GB |", "|---" * 12 + "|"]
     for name, r in runs.items():
@@ -180,10 +197,11 @@ def render(s: dict) -> str:
                  f"{_f(r.get('mlx_peak_gb'))} | {_f(r.get('weights_gb'))} |")
     if s["skipped"]:
         L += ["", "Not scored: " + ", ".join(f"{k} ({v})" for k, v in s["skipped"].items())]
-    if "fp16-stable" in runs and "raw_without_cleanup" in runs["fp16-stable"]:
-        raw = runs["fp16-stable"]["raw_without_cleanup"]
-        L += ["", f"fp16-stable without the cleanup (raw): WER {_f(raw['wer'])}, "
-              f"CER {_f(raw['cer'])}, WER verbatim {_f(raw['wer_verbatim'])}."]
+    raws = {n: r["raw_without_cleanup"] for n, r in runs.items() if "raw_without_cleanup" in r}
+    if raws:
+        L += ["", "Without the cleanup (raw output): " + "; ".join(
+            f"{n} WER {_f(w['wer'])}, CER {_f(w['cer'])}, WER verbatim {_f(w['wer_verbatim'])}"
+            for n, w in raws.items()) + "."]
 
     for title, key, names in (("By scenario (WER / CER)", "by_scenario", None),
                               ("By clip duration (WER / CER)", "by_duration",
@@ -202,12 +220,13 @@ def render(s: dict) -> str:
 
     L += ["", "## Output checks", "",
           "| run | sub / del / ins | fallback clips | empty outputs | with digits | with Latin "
-          "| other script | loops (repeat / cap) |", "|---|---|---|---|---|---|---|---|"]
+          "| other script | loops (repeat / cap) | capped decodes later retried |",
+          "|---|---|---|---|---|---|---|---|---|"]
     for name, r in runs.items():
         L.append(f"| {name} | {' / '.join(map(str, r['sub_del_ins']))} | {r['fallback_clips']} "
                  f"| {r['empty_outputs']} | {r['outputs_with_digits']} | "
                  f"{r['outputs_with_latin']} | {r['outputs_with_other_script']} | "
-                 f"{r['loops_repeat']} / {r['loops_cap']} |")
+                 f"{r['loops_repeat']} / {r['loops_cap']} | {r['cap_hits_retried']} |")
 
     if s["gate"]:
         L += ["", f"## Gate (WER at most +{GATE_POINTS} points vs fp16-stable, no more loops "
@@ -219,9 +238,17 @@ def render(s: dict) -> str:
                      f"{g['hangs'][0]}→{g['hangs'][1]} | {'yes' if g['pass'] else 'no'} |")
     vs = {n: r["vs_fp16_stable"] for n, r in runs.items() if "vs_fp16_stable" in r}
     if vs:
-        L += ["", "## Against fp16-stable (paired bootstrap over clips)", ""]
+        L += ["", "## Against fp16-stable (paired bootstrap over speakers)", ""]
         L += [f"- {n}: {v['diff_points']:+.2f} WER points, 95% CI [{v['ci95'][0]:+.2f}, "
               f"{v['ci95'][1]:+.2f}]" for n, v in vs.items()]
+
+    tso = runs.get("turbo-stable", {}).get("tamil_script_only")
+    if tso:
+        L += ["", f"Clips where turbo wrote only Tamil script ({tso['clips']}): turbo WER "
+              f"{_f(tso['turbo_wer'])}, fp16-stable {_f(tso['fp16_wer'])} "
+              f"({tso['turbo_minus_fp16']['diff_points']:+.2f} points, 95% CI "
+              f"[{tso['turbo_minus_fp16']['ci95'][0]:+.2f}, "
+              f"{tso['turbo_minus_fp16']['ci95'][1]:+.2f}])."]
 
     if "parity" in s:
         p = s["parity"]

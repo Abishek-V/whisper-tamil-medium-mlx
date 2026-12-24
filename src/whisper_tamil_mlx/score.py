@@ -99,7 +99,11 @@ def score_clips(run: dict[str, dict], meta: list[dict], ids: Iterable[str] | Non
             # and not counted when the reference itself repeats that much.
             "loop_repeat": (longest_repeat(normalize(raw)) >= LOOP_REPEATS
                             and longest_repeat(ref) < LOOP_REPEATS),
-            "hit_cap": any(c["hit_cap"] for c in r["decodes"]),
+            # A cap hit counts only in a decode that was kept: a capped decode that fallback
+            # then replaced is not in the output (it is counted apart, as cap_retried).
+            "hit_cap": any(c["hit_cap"] for c in kept_decodes(r["decodes"])),
+            "cap_retried": any(c["hit_cap"] for c in r["decodes"])
+            and not any(c["hit_cap"] for c in kept_decodes(r["decodes"])),
             "fallback": any(c["t"] > 0 for c in r["decodes"]),
             "hang": r["seconds"] > HANG_SECONDS,
             "has_digit": bool(_DIGIT.search(raw)),
@@ -122,17 +126,22 @@ def score_clips(run: dict[str, dict], meta: list[dict], ids: Iterable[str] | Non
     return rows
 
 
-def _kept(decodes: list[dict]) -> list[int]:
-    """Token count of the decode kept for each window. A window starts with a decode at
-    temperature 0; any decodes after it, until the next window, are fallback retries, and
-    mlx-whisper keeps the last one."""
-    kept: list[int] = []
+def kept_decodes(decodes: list[dict]) -> list[dict]:
+    """The decode kept for each window. A window starts with a decode at temperature 0; any
+    decodes after it, until the next window, are fallback retries, and mlx-whisper keeps the
+    last one."""
+    kept: list[dict] = []
     for c in decodes:
         if c["t"] == 0.0 or not kept:
-            kept.append(c["n"])
+            kept.append(c)
         else:
-            kept[-1] = c["n"]
+            kept[-1] = c
     return kept
+
+
+def _kept(decodes: list[dict]) -> list[int]:
+    """Token count of the decode kept for each window."""
+    return [c["n"] for c in kept_decodes(decodes)]
 
 
 def pct(x: float) -> float | None:
@@ -173,6 +182,7 @@ def summarize(rows: list[dict]) -> dict:
         "loops": sum(r["loop"] for r in rows),
         "loops_repeat": sum(r["loop_repeat"] for r in rows),
         "loops_cap": sum(r["hit_cap"] for r in rows),
+        "cap_hits_retried": sum(r["cap_retried"] for r in rows),
         "hangs": sum(r["hang"] for r in rows),
         "fallback_clips": sum(r["fallback"] for r in rows),
         "empty_outputs": sum(r["empty_out"] for r in rows),
