@@ -18,8 +18,13 @@ def context(results: Path = Path("results")) -> dict:
     ctx["numeric"] = json.loads(numeric.read_text()) if numeric.exists() else {}
     settings = results / "settings" / "summary.json"
     ctx["settings"] = json.loads(settings.read_text()) if settings.exists() else {}
+    timed = results / "timed" / "summary.json"
+    ctx["timed"] = json.loads(timed.read_text()) if timed.exists() else {}
+    ctx["hf_user"] = HF_USER
     return ctx
 
+
+HF_USER = "abysss2"  # the Hugging Face account the models are published under
 
 VARIANTS = {"8bit-stable": 8, "4bit-stable": 4}
 MODEL_DIRS = {"fp16-stable": "models/whisper-tamil-medium-mlx",
@@ -47,27 +52,31 @@ def quantised_section(ctx: dict) -> tuple[str, str]:
         q, g = ctx["runs"].get(run), ctx["gate"].get(run)
         if q is None or g is None:
             continue
-        summary = (f"WER {q['wer']:.2f} vs {ctx['runs']['fp16-stable']['wer']:.2f} for float16 "
-                   f"({g['diff_points']:+.2f} points, 95% CI {g['ci95'][0]:+.2f} to "
-                   f"{g['ci95'][1]:+.2f}), {q['loops']} loops and {q['hangs']} hangs "
-                   f"(float16: {g['loops'][0]} and {g['hangs'][0]}), {q['weights_gb']:.2f} GB")
+        base = ctx["runs"]["fp16-stable"]
+        ci = f"95% CI {g['ci95'][0]:+.2f} to {g['ci95'][1]:+.2f}"
+        hangs = (f", and {q['hangs']} hangs against {g['hangs'][0]}"
+                 if q["hangs"] != g["hangs"][0] else "")
         if g["pass"]:
-            lines.append(f"- **{bits}-bit:** [abishek-v/{NAMES[run]}]"
-                         f"(https://huggingface.co/abishek-v/{NAMES[run]}). {summary}.")
+            lines.append(f"- **{bits}-bit:** [{HF_USER}/{NAMES[run]}]"
+                         f"(https://huggingface.co/{HF_USER}/{NAMES[run]}), "
+                         f"{q['weights_gb']:.2f} GB. WER {q['wer']:.2f} against "
+                         f"{base['wer']:.2f} for float16 ({g['diff_points']:+.2f} points, {ci}), "
+                         f"and {q['loops']} loops against {g['loops'][0]}{hangs}.")
             rows.append(f"| This model, {bits}-bit | {q['weights_gb']:.2f} GB | "
                         f"{q['mlx_peak_gb']:.2f} GB | {q['rtf']:.3f} | "
                         f"{q['seconds_median']:.2f} | {q['seconds_p95']:.2f} |\n")
         else:
             note = FAIL_NOTES.get(run, "")
             if note:
-                note = " " + note.format(q=q, b=ctx["runs"]["fp16-stable"])
-            lines.append(f"- **{bits}-bit: not released.** It failed the bar set before testing "
-                         f"(at most +0.5 WER points against float16, and no more loops or "
-                         f"hangs): {summary}.{note}")
+                note = " " + note.format(q=q, b=base)
+            lines.append(f"- **{bits}-bit: not released.** It is {q['weights_gb']:.2f} GB, but its "
+                         f"WER was {q['wer']:.2f} ({g['diff_points']:+.2f} points, {ci}), "
+                         f"with {q['loops']} loops against {g['loops'][0]}{hangs}. That fails "
+                         f"the bar set before testing: at most +0.5 WER points against "
+                         f"float16, and no more loops or hangs.{note}")
     if not lines:
         return "", ""
-    head = ("Smaller versions, quantised from this one and tested on the same benchmark "
-            "(below):\n\n")
+    head = "Both were quantised from this one and run on the same benchmark:\n\n"
     return head + "\n".join(lines) + "\n", "".join(rows)
 
 

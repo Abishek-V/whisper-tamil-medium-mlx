@@ -37,7 +37,7 @@ model-index:
 **This is [vasista22/whisper-tamil-medium](https://huggingface.co/vasista22/whisper-tamil-medium)
 by Vasista Sai Lodagala, converted to MLX and quantised to {bits} bits.** The model, its training
 and its accuracy are theirs. This is just a smaller MLX copy of
-[abishek-v/whisper-tamil-medium-mlx](https://huggingface.co/abishek-v/whisper-tamil-medium-mlx).
+[{hf_user}/whisper-tamil-medium-mlx](https://huggingface.co/{hf_user}/whisper-tamil-medium-mlx).
 That card has the full details: credits, usage, the benchmark, and what was changed.
 
 | | |
@@ -59,7 +59,7 @@ audio = load_audio("clip.wav")  # 16 kHz mono float32 (needs ffmpeg)
 seconds = len(audio) / SAMPLE_RATE
 text = mlx_whisper.transcribe(
     audio,
-    path_or_hf_repo="abishek-v/whisper-tamil-medium-mlx-{bits}bit",
+    path_or_hf_repo="{hf_user}/whisper-tamil-medium-mlx-{bits}bit",
     language="ta",
     temperature=0.0,
     condition_on_previous_text=False,
@@ -86,7 +86,7 @@ at most +0.5 WER points against float16, and no more loops or hangs.
 
 ## Credits and licences
 
-The same as [the float16 card](https://huggingface.co/abishek-v/whisper-tamil-medium-mlx#credits-and-licences):
+The same as [the float16 card](https://huggingface.co/{hf_user}/whisper-tamil-medium-mlx#credits-and-licences):
 the model is vasista22's (Apache-2.0), the base is OpenAI Whisper (MIT), the runtime is MLX and
 mlx-whisper (MIT), and the benchmark data is AI4Bharat's IndicVoices
 ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). Please credit and cite the original

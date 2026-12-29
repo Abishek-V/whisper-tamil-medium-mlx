@@ -11,7 +11,7 @@ audio length) measured on an Apple M5 (24 GB).
 {result_rows}
 {gate_text}
 
-The [model card](https://huggingface.co/abishek-v/whisper-tamil-medium-mlx) explains the
+The [model card](https://huggingface.co/{hf_user}/whisper-tamil-medium-mlx) explains the
 settings, the scoring and the weak spots. [`results/report.md`](results/report.md) has the
 detailed tables (by scenario, by duration, output checks, the PyTorch parity check),
 `results/summary.json` the same numbers as JSON, `results/numeric.json` the teacher-forced

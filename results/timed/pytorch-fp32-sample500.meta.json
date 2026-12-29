@@ -1,0 +1,22 @@
+{
+  "model": "vasista22/whisper-tamil-medium@f50aae83b70d1262635aabb869cb0a9ac0a3b8dd",
+  "framework": "transformers",
+  "dtype": "float32",
+  "generation_config": "openai/whisper-medium@abdf7c39ab9d0397620ccaea8974cc764cd0953e",
+  "input": "mlx-whisper log-mel",
+  "pad_to_30s": false,
+  "device": "mps",
+  "started": "2026-12-24T12:15:58+00:00",
+  "finished": "2026-12-24T12:37:19+00:00",
+  "clips": 500,
+  "torch": "2.16.0",
+  "transformers": "5.27.1",
+  "purpose": "fair timing of the original, GPU to itself, warmed up",
+  "warmup_seconds": 4.4,
+  "wall_seconds_incl_model_load": 1282.1,
+  "transcribe_seconds": 1278.7,
+  "audio_seconds": 2771.49,
+  "mps_driver_allocated_max_gb": 6.364,
+  "mps_current_allocated_max_gb": 3.058,
+  "process_max_rss_gb": 2.385
+}

@@ -1,9 +1,9 @@
 # whisper-tamil-medium-mlx
 
-Code behind [`abishek-v/whisper-tamil-medium-mlx`](https://huggingface.co/abishek-v/whisper-tamil-medium-mlx):
+Code behind [`abysss2/whisper-tamil-medium-mlx`](https://huggingface.co/abysss2/whisper-tamil-medium-mlx):
 an MLX conversion of **[vasista22/whisper-tamil-medium](https://huggingface.co/vasista22/whisper-tamil-medium)**
 by Vasista Sai Lodagala (Speech Lab, IIT Madras), for Apple Silicon, plus an
-[8-bit version](https://huggingface.co/abishek-v/whisper-tamil-medium-mlx-8bit). The model is
+[8-bit version](https://huggingface.co/abysss2/whisper-tamil-medium-mlx-8bit). The model is
 theirs; this repo only converts it and benchmarks the conversion on Tamil speech released after
 the model, so it can't have been trained on it.
 
@@ -30,7 +30,7 @@ The 8-bit and 4-bit versions had to meet a bar set before testing: at most +0.5 
 - 4-bit: +1.07 WER points against float16 (95% CI +0.85 to +1.27), loops 19 → 29, hangs 0 → 0: failed, not released.
 
 
-The [model card](https://huggingface.co/abishek-v/whisper-tamil-medium-mlx) explains the
+The [model card](https://huggingface.co/abysss2/whisper-tamil-medium-mlx) explains the
 settings, the scoring and the weak spots. [`results/report.md`](results/report.md) has the
 detailed tables (by scenario, by duration, output checks, the PyTorch parity check),
 `results/summary.json` the same numbers as JSON, `results/numeric.json` the teacher-forced
