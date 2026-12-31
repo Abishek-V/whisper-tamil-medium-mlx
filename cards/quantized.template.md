@@ -12,6 +12,8 @@ tags:
 - tamil
 - apple-silicon
 - {bits}-bit
+- int{bits}
+- whisper-medium
 model-index:
 - name: whisper-tamil-medium-mlx-{bits}bit
   results:
@@ -66,6 +68,12 @@ text = mlx_whisper.transcribe(
     sample_len=min(445, int(24 + 25 * min(seconds, 30))),
 )["text"]
 ```
+
+**Audio:** any format ffmpeg reads (on a Mac: `brew install ffmpeg`). Tested on clips of up to
+30 seconds.
+
+**Hardware:** a Mac with Apple Silicon. Tested on an M5 with 24 GB. While it runs, this model
+uses about {q[mlx_peak_gb]:.1f} GB of memory.
 
 ## Accuracy against the float16 version
 
